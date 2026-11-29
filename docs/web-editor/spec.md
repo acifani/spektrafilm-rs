@@ -164,7 +164,7 @@ Speed tests record the computer, browser, image size, build type, and thread cou
 ### Milestones
 
 1. **Accuracy baseline.** Fix F9, save the engine references, add automated checks, and correct the documentation in F16.
-2. **Basic working version.** Open, render, and display a photo in the browser. Answer O1, O2, and O4 on both test computers.
+2. **Basic working version.** Open, render, and display a photo in the browser. Answer O1, O2, and O4 on the PC. Finish the Mac parts before release.
 3. **GPU accuracy.** Answer O5, and fix the cause of F4.
 4. **RAW.** Deliver R1 and R3 to R7.
 5. **Full editor.** Deliver R2, U1 to U3, S1, and S2.

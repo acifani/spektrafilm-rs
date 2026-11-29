@@ -2,7 +2,7 @@
 
 **Milestone:** Setup
 
-**What to build:** After setup, the Windows computer can take tickets, build the project, and test real browsers. It needs no more routine help from the owner. Ticket 41 sets up the MacBook Pro.
+**What to build:** After setup, the Windows computer can take tickets, build the project, and test real browsers. Ticket 42 sets up automatic restarts and keeps the PC awake during browser tests. Ticket 41 sets up the MacBook Pro.
 
 **Blocked by:** None (can start after the plan is approved)
 
@@ -24,4 +24,3 @@
 - [ ] Before the session, the coordinator lists every step that needs the owner. This includes the GitHub settings for ticket 03 and the backup connection for ticket 02. The session finishes each step that can be done then. If a setting cannot be turned on yet, the owner approves the exact change and gives any needed access. The coordinator makes that change later without another session.
 - [ ] On the PC, an agent opens, controls, and closes Chrome and Edge on Windows with no help. Each browser reports a hardware GPU.
 - [ ] The owner approves permission settings that cover the plan's normal commands. Agents never bypass permission checks. The results show which planned commands still ask for permission.
-- [ ] After its process stops, and after the PC restarts and the owner signs in, each PC worker starts again and finds its unfinished ticket. The settings that keep the PC awake and unlocked during browser tests have the owner's approval and are recorded.
