@@ -25,13 +25,21 @@ Every agent has its own board profile and keeps it on one computer. Set `BOARD_U
 
 | When | What the owner does | What waits |
 | --- | --- | --- |
-| Setup session, PC part (ticket 01) | Helps set up the PC and changes the settings on the coordinator's list | Tickets 02 and 04, and the tickets that depend on them |
-| Setup session, Mac part (ticket 41) | Helps set up the Mac when it is available | Tickets 14, 15, 17, and 23, and the tickets that depend on them |
+| Setup session, PC part (ticket 01) | Helps set up the PC and changes the settings on the coordinator's list | Ticket 02, and the release check in ticket 39 |
+| Setup session, Mac part (ticket 41) | Helps set up the Mac once the editor works on the PC | The Mac checks, and the release check in ticket 39 |
 | Review 1 (after ticket 16) | Can look at the first working version and test results | Nothing |
 | Review 2 (after ticket 28) | Can look at the RAW results, the preview colors so far, and the working browser version | Nothing |
 | Final review (ticket 40) | Tries the editor, reviews what is left, chooses a host, and decides on release | Release only |
 
 The coordinator prepares one short review pack for each review. It has images, screenshots, links to try the editor, and a recommendation for each choice. If the owner asks for a change, the coordinator creates a ticket for it. Other work continues unless it depends on that change. If the owner skips review 1 or 2, its items move to the next review. No reply does not mean approval.
+
+## Mac checks
+
+The owner will test on the Mac once the editor works on the PC. Until then, Mac checks do not hold up other work. This covers every Mac and Safari check in tickets 14 to 38, including the parts of "both test computers" and "every supported browser" that need the Mac.
+
+- Complete these tickets with their PC results. List each Mac check that has not run in the ticket thread and in the thread for ticket 39. Do not claim a Mac result before its check runs.
+- Run every listed check after ticket 41 and before ticket 39 is complete. A failed check opens a ticket that blocks ticket 39.
+- The Mac requirements and speed targets in the spec do not change.
 
 ## Assign a ticket
 

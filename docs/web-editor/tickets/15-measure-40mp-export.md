@@ -4,7 +4,7 @@
 
 **What to build:** The project knows how long a full-size f64 export takes in the browser, how much memory it uses, and how much threads help.
 
-**Blocked by:** [09: Run the f64 engine in WebAssembly and report missing data](09-run-f64-engine-on-the-web.md); [41: Set up the Mac for browser tests](41-set-up-the-mac.md)
+**Blocked by:** [09: Run the f64 engine in WebAssembly and report missing data](09-run-f64-engine-on-the-web.md)
 
 **Runs on:** PC and Mac
 

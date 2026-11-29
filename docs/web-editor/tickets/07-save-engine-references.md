@@ -4,7 +4,7 @@
 
 **What to build:** Native f64 references show when a change affects engine accuracy, and every pull request runs the small cases.
 
-**Blocked by:** [06: Compare film engine output with one command](06-compare-engine-output.md)
+**Blocked by:** [05: Give each TIFF the same color every time](05-fix-tiff-color.md); [06: Compare film engine output with one command](06-compare-engine-output.md)
 
 **Runs on:** PC or Mac
 

@@ -4,7 +4,7 @@
 
 **What to build:** One command renders the small engine test cases and compares the results with provisional native f64 output. Ticket 07 makes the final references.
 
-**Blocked by:** [05: Give each TIFF the same color every time](05-fix-tiff-color.md)
+**Blocked by:** [03: Check every pull request automatically](03-check-every-pull-request.md)
 
 **Runs on:** PC or Mac
 
