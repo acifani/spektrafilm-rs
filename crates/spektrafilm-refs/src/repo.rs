@@ -68,9 +68,15 @@ pub fn path_is_within(root: &Path, path: &Path) -> bool {
 }
 
 /// Refuse an output directory that is inside the repository.
+///
+/// Both paths are resolved before comparison. The production caller passes a
+/// canonical repository root, but callers and tests may hold a symlinked or
+/// short/long-form path (for example `/var/...` versus `/private/var/...` on
+/// macOS, or a Windows 8.3 path).
 pub fn ensure_outside_repository(output: &Path, repository: &Path) -> Result<()> {
     let output = resolve_path(output)?;
-    if path_is_within(repository, &output) {
+    let repository = resolve_path(repository)?;
+    if path_is_within(&repository, &output) {
         bail!(
             "refusing to write references inside the repository: {} (repository root {})",
             output.display(),
@@ -144,6 +150,33 @@ mod tests {
         ensure_outside_repository(&output, &repository).expect("outside repo");
         let sneaky = repository.join("..").join("outside");
         ensure_outside_repository(&sneaky, &repository).expect("resolved outside repo");
+        std::fs::remove_dir_all(&base).expect("remove temp root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_repository_and_output_are_canonicalized() {
+        use std::os::unix::fs::symlink;
+
+        let base = temp_root("symlink");
+        let real_repository = base.join("real-repository");
+        let real_refs = real_repository.join("refs");
+        std::fs::create_dir_all(&real_refs).expect("create real repository");
+
+        let repository_link = base.join("repository-link");
+        symlink(&real_repository, &repository_link).expect("create repository symlink");
+        let output = real_refs.join("provisional");
+        let error =
+            ensure_outside_repository(&output, &repository_link).expect_err("linked repository");
+        assert!(error.to_string().contains("inside the repository"));
+
+        let output_link = base.join("output-link");
+        symlink(&real_refs, &output_link).expect("create output symlink");
+        let linked_output = output_link.join("provisional");
+        let error =
+            ensure_outside_repository(&linked_output, &real_repository).expect_err("linked output");
+        assert!(error.to_string().contains("inside the repository"));
+
         std::fs::remove_dir_all(&base).expect("remove temp root");
     }
 }
