@@ -3,13 +3,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 pub use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 use spektrafilm_math::image::ImageBuf;
-use spektrafilm_math::precision::{from_f32, srgb_decode};
+use spektrafilm_math::precision::{Scalar, from_f32, srgb_decode};
 use thiserror::Error;
 
 /// The caller's format hint. Raster signatures take precedence for codec
@@ -57,6 +57,8 @@ pub enum PhotoLoadError {
     DetectRaster(#[source] std::io::Error),
     #[error("unsupported raster photo format: {0}")]
     UnsupportedRaster(#[source] ImageError),
+    #[error("raster photo exceeds the {budget_bytes}-byte decoding memory budget")]
+    RasterTooLarge { budget_bytes: u64 },
     #[error("could not decode raster photo: {0}")]
     DecodeRaster(#[source] ImageError),
     #[error("could not decode RAW file: {0}")]
@@ -69,6 +71,20 @@ pub enum PhotoLoadError {
 
 /// Decodes file bytes without applying orientation to the pixels.
 pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto, PhotoLoadError> {
+    let budget_bytes = RASTER_MEMORY_BUDGET.min(isize::MAX as u64);
+    decode_with_raster_budget(bytes, format, budget_bytes)
+}
+
+// An uncompressed 60 MP RGB32F TIFF needs about 2.16 GB for the file,
+// decoded pixels, and TIFF's internal pixel buffer. Converting 60 MP
+// from RGB32F to f64 Scalar also needs up to 2.16 GB in a later phase.
+const RASTER_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+
+fn decode_with_raster_budget(
+    bytes: Vec<u8>,
+    format: PhotoFormat,
+    budget_bytes: u64,
+) -> Result<DecodedPhoto, PhotoLoadError> {
     let (codec, color_space) = match format {
         PhotoFormat::Raw => return decode_raw(bytes),
         PhotoFormat::Png => (Some(ImageFormat::Png), PhotoColorSpace::LinearSrgb),
@@ -76,19 +92,40 @@ pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto,
         PhotoFormat::OtherRaster(codec) => (codec, PhotoColorSpace::Unspecified),
     };
 
+    let too_large = || PhotoLoadError::RasterTooLarge { budget_bytes };
+    let decode_error = |error| match error {
+        ImageError::Limits(_) => too_large(),
+        ImageError::Unsupported(_) => PhotoLoadError::UnsupportedRaster(error),
+        _ => PhotoLoadError::DecodeRaster(error),
+    };
+
+    // PNG needs its internal limit before the decoder is constructed.
+    let decoder_budget = budget_bytes
+        .checked_sub(bytes.capacity() as u64)
+        .ok_or_else(too_large)?
+        / 2;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(decoder_budget);
     let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits);
     if let Some(codec) = codec {
         reader.set_format(codec);
     }
-    let mut reader = reader
+    let reader = reader
         .with_guessed_format()
         .map_err(PhotoLoadError::DetectRaster)?;
-    // A large float TIFF can exceed the image crate's default allocation cap.
-    reader.no_limits();
-    let mut decoder = reader.into_decoder().map_err(raster_decode_error)?;
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    if !raster_buffers_fit(
+        decoder.dimensions(),
+        decoder.total_bytes(),
+        decoder_budget,
+        budget_bytes,
+    ) {
+        return Err(too_large());
+    }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let rgb = DynamicImage::from_decoder(decoder)
-        .map_err(raster_decode_error)?
+        .map_err(decode_error)?
         .into_rgb32f();
     let (width, height) = rgb.dimensions();
     let samples = rgb.into_raw().into_par_iter();
@@ -103,11 +140,30 @@ pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto,
     })
 }
 
-fn raster_decode_error(error: ImageError) -> PhotoLoadError {
-    match error {
-        ImageError::Unsupported(_) => PhotoLoadError::UnsupportedRaster(error),
-        _ => PhotoLoadError::DecodeRaster(error),
+fn raster_buffers_fit(
+    (width, height): (u32, u32),
+    decoded_bytes: u64,
+    decoder_budget: u64,
+    budget_bytes: u64,
+) -> bool {
+    if decoded_bytes > decoder_budget {
+        return false;
     }
+    let samples = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(3));
+    let Some(samples) = samples else {
+        return false;
+    };
+    // The decoder and file bytes are dropped before conversion. RGB32F
+    // overlaps with the original decoded pixels or the Scalar output.
+    samples
+        .checked_mul(size_of::<f32>() as u64)
+        .zip(samples.checked_mul(size_of::<Scalar>() as u64))
+        .and_then(|(rgb_bytes, scalar_bytes)| {
+            rgb_bytes.checked_add(decoded_bytes.max(scalar_bytes))
+        })
+        .is_some_and(|peak_bytes| peak_bytes <= budget_bytes)
 }
 
 fn decode_raw(bytes: Vec<u8>) -> Result<DecodedPhoto, PhotoLoadError> {
@@ -177,5 +233,82 @@ fn developed_image(pixels: Intermediate) -> ImageBuf {
                 .flat_map_iter(|px| [px[0], px[1], px[2]].map(linear_sample))
                 .collect(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raster_budget_fits_a_60_mp_float_tiff() {
+        let decoded_bytes = 60_000_000 * 3 * size_of::<f32>() as u64;
+        let decoder_budget = (RASTER_MEMORY_BUDGET - decoded_bytes) / 2;
+        assert!(raster_buffers_fit(
+            (10_000, 6_000),
+            decoded_bytes,
+            decoder_budget,
+            RASTER_MEMORY_BUDGET,
+        ));
+    }
+
+    #[test]
+    fn raster_budget_checks_decoder_and_conversion_boundaries() {
+        let decoded_bytes = 3;
+        let conversion_bytes = 3 * (size_of::<f32>() + size_of::<Scalar>()) as u64;
+        assert!(raster_buffers_fit(
+            (1, 1),
+            decoded_bytes,
+            decoded_bytes,
+            conversion_bytes,
+        ));
+        assert!(!raster_buffers_fit(
+            (1, 1),
+            decoded_bytes,
+            decoded_bytes - 1,
+            conversion_bytes,
+        ));
+        assert!(!raster_buffers_fit(
+            (1, 1),
+            decoded_bytes,
+            decoded_bytes,
+            conversion_bytes - 1,
+        ));
+    }
+
+    #[test]
+    fn raster_budget_rejects_overflowing_sizes() {
+        assert!(!raster_buffers_fit(
+            (u32::MAX, u32::MAX),
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+        ));
+        assert!(!raster_buffers_fit((1, 1), u64::MAX, u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn rejects_tiff_and_png_that_exceed_the_raster_budget() {
+        let budget_bytes = 1_000;
+        for (format, codec) in [
+            (PhotoFormat::Tiff, ImageFormat::Tiff),
+            (PhotoFormat::Png, ImageFormat::Png),
+        ] {
+            let mut encoded = Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(8, 8)
+                .write_to(&mut encoded, codec)
+                .unwrap();
+
+            let result = decode_with_raster_budget(encoded.into_inner(), format, budget_bytes);
+            assert!(
+                matches!(
+                    result,
+                    Err(PhotoLoadError::RasterTooLarge {
+                        budget_bytes: 1_000
+                    })
+                ),
+                "{format:?} should report a raster memory budget error",
+            );
+        }
     }
 }
