@@ -7,7 +7,7 @@ use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_core::pipeline::Pipeline;
 use spektrafilm_core::profile;
 use spektrafilm_math::image::ImageBuf;
-use spektrafilm_photo::{PhotoColorSpace, PhotoFormat, decode_photo};
+use spektrafilm_photo::{PhotoColorSpace, PhotoFormat, decode_photo_file};
 
 #[derive(Parser)]
 #[command(
@@ -187,9 +187,9 @@ fn cmd_process(
     if matches!(format, PhotoFormat::OtherRaster(_)) {
         bail!("unsupported image format: .{extension} (supported: TIFF, PNG, RAW)");
     }
-    let bytes =
-        std::fs::read(input).with_context(|| format!("opening image: {}", input.display()))?;
-    let photo = decode_photo(bytes, format)
+    let file = std::fs::File::open(input)
+        .with_context(|| format!("opening image: {}", input.display()))?;
+    let photo = decode_photo_file(file, format)
         .with_context(|| format!("decoding image: {}", input.display()))?;
     if photo.color_space == PhotoColorSpace::LinearSrgb {
         params.io.input_color_space = "sRGB".to_string();

@@ -1,4 +1,5 @@
-use std::io::Cursor;
+use std::fs::File;
+use std::io::{Cursor, ErrorKind, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -53,6 +54,10 @@ pub struct DecodedPhoto {
 
 #[derive(Debug, Error)]
 pub enum PhotoLoadError {
+    #[error("could not read photo file: {0}")]
+    ReadFile(#[source] std::io::Error),
+    #[error("raster photo file changed size while reading")]
+    RasterFileSizeChanged,
     #[error("could not detect raster photo format: {0}")]
     DetectRaster(#[source] std::io::Error),
     #[error("unsupported raster photo format: {0}")]
@@ -75,10 +80,52 @@ pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto,
     decode_with_raster_budget(bytes, format, budget_bytes)
 }
 
+/// Decodes a photo from a newly opened file.
+pub fn decode_photo_file(
+    mut file: File,
+    format: PhotoFormat,
+) -> Result<DecodedPhoto, PhotoLoadError> {
+    let budget_bytes = RASTER_MEMORY_BUDGET.min(isize::MAX as u64);
+    let bytes = if format == PhotoFormat::Raw {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(PhotoLoadError::ReadFile)?;
+        bytes
+    } else {
+        let len = file.metadata().map_err(PhotoLoadError::ReadFile)?.len();
+        read_raster_bytes(file, len, budget_bytes)?
+    };
+    decode_with_raster_budget(bytes, format, budget_bytes)
+}
+
 // An uncompressed 60 MP RGB32F TIFF needs about 2.16 GB for the file,
 // decoded pixels, and TIFF's internal pixel buffer. Converting 60 MP
 // from RGB32F to f64 Scalar also needs up to 2.16 GB in a later phase.
 const RASTER_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+
+fn read_raster_bytes(
+    mut reader: impl Read,
+    len: u64,
+    budget_bytes: u64,
+) -> Result<Vec<u8>, PhotoLoadError> {
+    if len > budget_bytes {
+        return Err(PhotoLoadError::RasterTooLarge { budget_bytes });
+    }
+    let len = usize::try_from(len).map_err(|_| PhotoLoadError::RasterTooLarge { budget_bytes })?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|error| PhotoLoadError::ReadFile(std::io::Error::other(error)))?;
+    bytes.resize(len, 0);
+    reader
+        .read_exact(&mut bytes)
+        .map_err(PhotoLoadError::ReadFile)?;
+    match reader.read_exact(&mut [0]) {
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(bytes),
+        Err(error) => Err(PhotoLoadError::ReadFile(error)),
+        Ok(()) => Err(PhotoLoadError::RasterFileSizeChanged),
+    }
+}
 
 fn decode_with_raster_budget(
     bytes: Vec<u8>,
@@ -239,6 +286,46 @@ fn developed_image(pixels: Intermediate) -> ImageBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_an_encoded_raster_over_budget_before_reading() {
+        let mut input = Cursor::new(b"photo");
+        let result = read_raster_bytes(&mut input, 5, 4);
+        assert!(
+            matches!(
+                result,
+                Err(PhotoLoadError::RasterTooLarge { budget_bytes: 4 })
+            ),
+            "expected a size error, got {result:?}",
+        );
+        assert_eq!(input.position(), 0);
+    }
+
+    #[test]
+    fn accepts_an_encoded_raster_at_the_budget() {
+        let bytes = read_raster_bytes(Cursor::new(b"photo"), 5, 5).unwrap();
+        assert_eq!(bytes, b"photo");
+    }
+
+    #[test]
+    fn rejects_a_raster_that_grows_without_reading_the_full_file() {
+        let mut input = Cursor::new(b"photo plus extra bytes");
+        let result = read_raster_bytes(&mut input, 5, 5);
+        assert!(
+            matches!(result, Err(PhotoLoadError::RasterFileSizeChanged)),
+            "expected a size-change error, got {result:?}",
+        );
+        assert_eq!(input.position(), 6);
+    }
+
+    #[test]
+    fn reports_a_raster_that_ends_early() {
+        let result = read_raster_bytes(Cursor::new(b"photo"), 6, 6);
+        assert!(
+            matches!(result, Err(PhotoLoadError::ReadFile(ref error)) if error.kind() == std::io::ErrorKind::UnexpectedEof),
+            "expected an early EOF error, got {result:?}",
+        );
+    }
 
     #[test]
     fn raster_budget_fits_a_60_mp_float_tiff() {

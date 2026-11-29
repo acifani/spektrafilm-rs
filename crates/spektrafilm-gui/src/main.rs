@@ -21,7 +21,7 @@ use spektrafilm_core::profile;
 use spektrafilm_gpu::ComputeBackend;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{Scalar, from_f32, to_f32};
-use spektrafilm_photo::{DecodedPhoto, PhotoColorSpace, PhotoFormat, decode_photo};
+use spektrafilm_photo::{DecodedPhoto, PhotoColorSpace, PhotoFormat, decode_photo_file};
 
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(120);
 const IN_FLIGHT_REPAINT: Duration = Duration::from_millis(16);
@@ -1797,9 +1797,9 @@ fn pick_default_stock(entries: &[ProfileEntry], preferred: &str) -> String {
 
 fn load_photo(path: &Path) -> Result<DecodedPhoto> {
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    let bytes =
-        std::fs::read(path).with_context(|| format!("opening image: {}", path.display()))?;
-    decode_photo(bytes, PhotoFormat::from_extension(extension))
+    let file =
+        std::fs::File::open(path).with_context(|| format!("opening image: {}", path.display()))?;
+    decode_photo_file(file, PhotoFormat::from_extension(extension))
         .with_context(|| format!("decoding image: {}", path.display()))
 }
 
