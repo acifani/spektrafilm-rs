@@ -10,8 +10,9 @@
 //! random-effect twin keeps the repeatable settings so only grain and glare
 //! differ. Pixel cases must reach their per-row 8-bit step target (at least one
 //! step, or three for the low-amplitude boost and exposure cases). Statistical
-//! cases must exceed the 1.0 8-bit mean or standard-deviation tolerance;
-//! quantiles are printed as diagnostics only.
+//! cases must exceed a 1.0 8-bit effect-detection threshold in mean or standard
+//! deviation; quantiles are printed as diagnostics only. The check command uses
+//! separate per-case seed-variation limits.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -253,8 +254,9 @@ fn sensitivity_report() {
                 }
             }
             compare::CompareMode::Statistical => {
-                let report = compare::compare_statistics(view(twin_rendered), view(effect), 1.0)
-                    .expect("compare");
+                let report =
+                    compare::compare_statistics(view(twin_rendered), view(effect), 1.0, 1.0)
+                        .expect("compare");
                 let max_mean = report
                     .delta
                     .iter()

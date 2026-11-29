@@ -40,6 +40,10 @@ pub struct ManifestCase {
     pub print: String,
     pub scan_film: bool,
     pub blake3: String,
+    #[serde(default)]
+    pub stat_mean_limit: Option<f64>,
+    #[serde(default)]
+    pub stat_std_limit: Option<f64>,
     /// Full `RuntimeParams` after pipeline calibration, kept as raw JSON so the
     /// manifest stores the exact values that made the reference.
     pub params: Box<serde_json::value::RawValue>,
@@ -56,6 +60,8 @@ impl PartialEq for ManifestCase {
             && self.print == other.print
             && self.scan_film == other.scan_film
             && self.blake3 == other.blake3
+            && self.stat_mean_limit == other.stat_mean_limit
+            && self.stat_std_limit == other.stat_std_limit
             && self.params.get() == other.params.get()
     }
 }
@@ -154,6 +160,8 @@ mod tests {
                 print: "kodak_portra_endura".to_string(),
                 scan_film: false,
                 blake3: "0123456789abcdef".to_string(),
+                stat_mean_limit: Some(0.05),
+                stat_std_limit: Some(0.05),
                 params: serde_json::value::to_raw_value(&serde_json::json!({
                     "camera": {"auto_exposure": false},
                     "io": {"input_color_space": "sRGB"}
@@ -175,6 +183,8 @@ mod tests {
         assert_eq!(value["schema"], SCHEMA);
         assert_eq!(value["thread_count"], 8);
         assert_eq!(value["cases"][0]["blake3"], "0123456789abcdef");
+        assert_eq!(value["cases"][0]["stat_mean_limit"], 0.05);
+        assert_eq!(value["cases"][0]["stat_std_limit"], 0.05);
         assert_eq!(value["cases"][0]["mode"], "pixel");
     }
 

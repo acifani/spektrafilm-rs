@@ -310,12 +310,16 @@ pub struct StatisticalReport {
     pub reference: [ChannelStats; 3],
     pub candidate: [ChannelStats; 3],
     pub delta: [ChannelStatsDelta; 3],
-    /// Largest absolute mean or standard-deviation delta. This is the value the
-    /// tolerance applies to; p01/p50/p99 deltas are diagnostic.
+    /// Largest absolute mean delta across channels.
+    pub max_mean_delta: f64,
+    /// Largest absolute standard-deviation delta across channels.
+    pub max_std_delta: f64,
+    /// Larger of `max_mean_delta` and `max_std_delta`.
     pub max_abs_delta: f64,
     /// Channel and limiting metric that produced `max_abs_delta`.
     pub worst: Option<StatLocation>,
-    pub tolerance: f64,
+    pub mean_tolerance: f64,
+    pub std_tolerance: f64,
     pub reference_non_finite: NonFiniteSummary,
     pub candidate_non_finite: NonFiniteSummary,
     pub passed: bool,
@@ -350,28 +354,20 @@ impl StatisticalReport {
             });
         }
         for (channel, delta) in self.delta.iter().enumerate() {
-            for metric in [StatMetric::Mean, StatMetric::Std] {
-                let value = signed_delta(*delta, metric);
-                if value.abs() > self.tolerance {
-                    reasons.push(format!(
-                        "channel {channel} {} delta {value:+.6} exceeds tolerance {:.6}",
-                        metric.as_str(),
-                        self.tolerance
-                    ));
-                }
+            if delta.mean.abs() > self.mean_tolerance {
+                reasons.push(format!(
+                    "channel {channel} mean delta {:+.6} exceeds mean tolerance {:.6}",
+                    delta.mean, self.mean_tolerance
+                ));
+            }
+            if delta.std.abs() > self.std_tolerance {
+                reasons.push(format!(
+                    "channel {channel} std delta {:+.6} exceeds std tolerance {:.6}",
+                    delta.std, self.std_tolerance
+                ));
             }
         }
         reasons
-    }
-}
-
-fn signed_delta(delta: ChannelStatsDelta, metric: StatMetric) -> f64 {
-    match metric {
-        StatMetric::Mean => delta.mean,
-        StatMetric::Std => delta.std,
-        StatMetric::P01 => delta.p01,
-        StatMetric::P50 => delta.p50,
-        StatMetric::P99 => delta.p99,
     }
 }
 
@@ -475,15 +471,16 @@ pub fn compare_pixels(
 /// Values are scaled to 8-bit units (`value * 255`), then mean, population
 /// standard deviation, and p01/p50/p99 are computed per channel.
 ///
-/// The pass/fail limit applies only to the mean and standard deviation deltas.
-/// At 16384 samples per channel and sigma = 20 units, their standard errors are
-/// about 0.16 and 0.11 units, so a 1.0-unit tolerance is several standard
-/// errors. Quantiles are reported but are not part of the limit; their sampling
-/// error is larger than the effects being checked.
+/// The pass/fail limits apply separately to the mean and standard-deviation
+/// deltas. At 16384 samples per channel and sigma = 20 units, their standard
+/// errors are about 0.16 and 0.11 units. Quantiles are reported but are not
+/// part of the limits; their sampling error is larger than the effects being
+/// checked.
 pub fn compare_statistics(
     reference: ImageView<'_>,
     candidate: ImageView<'_>,
-    tolerance: f64,
+    mean_tolerance: f64,
+    std_tolerance: f64,
 ) -> Result<StatisticalReport, CompareError> {
     check_same_size(reference, candidate)?;
 
@@ -533,11 +530,20 @@ pub fn compare_statistics(
         ChannelStatsDelta::between(reference_stats[2], candidate_stats[2]),
     ];
 
+    let mut max_mean_delta = 0.0f64;
+    let mut max_std_delta = 0.0f64;
     let mut max_abs_delta = 0.0f64;
     let mut worst = None;
     for (channel, channel_delta) in delta.iter().enumerate() {
-        for metric in [StatMetric::Mean, StatMetric::Std] {
-            let abs_delta = signed_delta(*channel_delta, metric).abs();
+        for (metric, abs_delta) in [
+            (StatMetric::Mean, channel_delta.mean.abs()),
+            (StatMetric::Std, channel_delta.std.abs()),
+        ] {
+            if metric == StatMetric::Mean {
+                max_mean_delta = max_mean_delta.max(abs_delta);
+            } else {
+                max_std_delta = max_std_delta.max(abs_delta);
+            }
             if abs_delta > max_abs_delta {
                 max_abs_delta = abs_delta;
                 worst = Some(StatLocation { channel, metric });
@@ -547,7 +553,8 @@ pub fn compare_statistics(
 
     let passed = reference_non_finite.count == 0
         && candidate_non_finite.count == 0
-        && max_abs_delta <= tolerance;
+        && max_mean_delta <= mean_tolerance
+        && max_std_delta <= std_tolerance;
 
     Ok(StatisticalReport {
         width,
@@ -555,9 +562,12 @@ pub fn compare_statistics(
         reference: reference_stats,
         candidate: candidate_stats,
         delta,
+        max_mean_delta,
+        max_std_delta,
         max_abs_delta,
         worst,
-        tolerance,
+        mean_tolerance,
+        std_tolerance,
         reference_non_finite,
         candidate_non_finite,
         passed,
@@ -716,9 +726,13 @@ mod tests {
     fn independent_noise_samples_pass_when_quantiles_move() {
         let reference = natural_noise_image(11, 0.5, 20.0 / 255.0);
         let candidate = natural_noise_image(29, 0.5, 20.0 / 255.0);
-        let report =
-            compare_statistics(view(128, 128, &reference), view(128, 128, &candidate), 1.0)
-                .expect("same size");
+        let report = compare_statistics(
+            view(128, 128, &reference),
+            view(128, 128, &candidate),
+            1.0,
+            1.0,
+        )
+        .expect("same size");
 
         let max_mean_delta = report
             .delta
@@ -755,9 +769,13 @@ mod tests {
         // Same underlying normals, scaled to different standard deviations.
         let reference = natural_noise_image(41, 0.5, 20.0 / 255.0);
         let candidate = natural_noise_image(41, 0.5, 22.0 / 255.0);
-        let report =
-            compare_statistics(view(128, 128, &reference), view(128, 128, &candidate), 1.0)
-                .expect("same size");
+        let report = compare_statistics(
+            view(128, 128, &reference),
+            view(128, 128, &candidate),
+            1.0,
+            1.0,
+        )
+        .expect("same size");
 
         let max_mean_delta = report
             .delta
@@ -789,9 +807,13 @@ mod tests {
     fn constant_and_noisy_images_with_the_same_mean_fail_on_std() {
         let reference = image(128, 128, 0.5);
         let candidate = normalized_noise_image(37, 0.5, 20.0 / 255.0);
-        let report =
-            compare_statistics(view(128, 128, &reference), view(128, 128, &candidate), 1.0)
-                .expect("same size");
+        let report = compare_statistics(
+            view(128, 128, &reference),
+            view(128, 128, &candidate),
+            1.0,
+            1.0,
+        )
+        .expect("same size");
 
         assert!(!report.passed);
         assert!(report.delta[0].mean.abs() < 1e-12);
@@ -1011,7 +1033,7 @@ mod tests {
     fn identical_statistics_pass() {
         let reference = image(3, 2, 0.3);
         let candidate = reference.clone();
-        let report = compare_statistics(view(3, 2, &reference), view(3, 2, &candidate), 1.0)
+        let report = compare_statistics(view(3, 2, &reference), view(3, 2, &candidate), 1.0, 1.0)
             .expect("same size");
 
         assert!(report.passed);
@@ -1024,7 +1046,7 @@ mod tests {
     fn mean_shift_fails() {
         let reference = image(2, 1, 0.25);
         let candidate = image(2, 1, 0.25 + 2.0 / 255.0);
-        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0)
+        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0, 1.0)
             .expect("same size");
 
         assert!(!report.passed);
@@ -1054,7 +1076,7 @@ mod tests {
         reference[0] = 0.1;
         reference[3] = 0.9;
         let candidate = image(2, 1, 0.5);
-        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0)
+        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0, 1.0)
             .expect("same size");
 
         assert!(!report.passed);
@@ -1074,7 +1096,7 @@ mod tests {
         let reference = image(2, 1, 0.5);
         let mut candidate = reference.clone();
         candidate[4] = f64::NAN;
-        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0)
+        let report = compare_statistics(view(2, 1, &reference), view(2, 1, &candidate), 1.0, 1.0)
             .expect("same size");
 
         assert!(!report.passed);
@@ -1109,7 +1131,7 @@ mod tests {
     fn statistical_sizes_must_match() {
         let reference = image(2, 1, 0.5);
         let candidate = image(1, 1, 0.5);
-        let error = compare_statistics(view(2, 1, &reference), view(1, 1, &candidate), 1.0)
+        let error = compare_statistics(view(2, 1, &reference), view(1, 1, &candidate), 1.0, 1.0)
             .expect_err("size mismatch");
         assert!(matches!(error, CompareError::SizeMismatch { .. }));
     }

@@ -40,6 +40,15 @@ pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
 /// Test-only highlight boost.
 pub const HIGHLIGHT_BOOST_EV: f32 = 2.0;
 
+/// Seed-variation limits measured from seeds 1..=10 and validated on 11..=20.
+/// Glare's real spatial standard deviation (~0.14 units) is above this limit.
+pub const PRINT_GLARE_MEAN_LIMIT: f64 = 0.05;
+pub const PRINT_GLARE_STD_LIMIT: f64 = 0.05;
+pub const GRAIN_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_STD_LIMIT: f64 = 1.0;
+pub const GRAIN_GLARE_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_GLARE_STD_LIMIT: f64 = 1.0;
+
 pub const GOLD_200: &str = "kodak_gold_200";
 pub const PORTRA_ENDURA: &str = "kodak_portra_endura";
 pub const DOUBLE_X: &str = "kodak_doublex";
@@ -57,6 +66,13 @@ pub enum Pattern {
     EdgeHighlights,
 }
 
+/// Per-case statistical limits in 8-bit units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatLimits {
+    pub mean: f64,
+    pub std: f64,
+}
+
 /// One engine case and the settings that define it.
 #[derive(Debug, Clone)]
 pub struct CaseSpec {
@@ -69,6 +85,8 @@ pub struct CaseSpec {
     pub mode: CompareMode,
     pub pattern: Pattern,
     pub params: RuntimeParams,
+    /// Required for statistical cases; `None` for pixel cases.
+    pub stat_limits: Option<StatLimits>,
 }
 
 impl CaseSpec {
@@ -196,16 +214,20 @@ pub fn all_cases() -> Vec<CaseSpec> {
                 params.film_render.dir_couplers.active = true;
             },
         ),
-        make_large_case(
-            "print_glare_128_4p5",
-            GOLD_200,
-            PORTRA_ENDURA,
-            Pattern::Flat(0.18),
-            CompareMode::Statistical,
-            |params| {
-                minox_format(params);
-                strong_print_glare(params);
-            },
+        with_stat_limits(
+            make_large_case(
+                "print_glare_128_4p5",
+                GOLD_200,
+                PORTRA_ENDURA,
+                Pattern::Flat(0.18),
+                CompareMode::Statistical,
+                |params| {
+                    minox_format(params);
+                    strong_print_glare(params);
+                },
+            ),
+            PRINT_GLARE_MEAN_LIMIT,
+            PRINT_GLARE_STD_LIMIT,
         ),
         make_case(
             "scanner_lens_blur_hard_edge",
@@ -292,29 +314,37 @@ pub fn all_cases() -> Vec<CaseSpec> {
                 all_repeatable_effects(params);
             },
         ),
-        make_large_case(
-            "grain_flat_128_4p5",
-            GOLD_200,
-            PORTRA_ENDURA,
-            Pattern::Flat(0.18),
-            CompareMode::Statistical,
-            |params| {
-                minox_format(params);
-                strong_grain(params);
-            },
+        with_stat_limits(
+            make_large_case(
+                "grain_flat_128_4p5",
+                GOLD_200,
+                PORTRA_ENDURA,
+                Pattern::Flat(0.18),
+                CompareMode::Statistical,
+                |params| {
+                    minox_format(params);
+                    strong_grain(params);
+                },
+            ),
+            GRAIN_MEAN_LIMIT,
+            GRAIN_STD_LIMIT,
         ),
-        make_large_case(
-            "grain_glare_all_effects_128_4p5",
-            GOLD_200,
-            PORTRA_ENDURA,
-            Pattern::Flat(0.18),
-            CompareMode::Statistical,
-            |params| {
-                minox_format(params);
-                all_repeatable_effects(params);
-                strong_grain(params);
-                strong_print_glare(params);
-            },
+        with_stat_limits(
+            make_large_case(
+                "grain_glare_all_effects_128_4p5",
+                GOLD_200,
+                PORTRA_ENDURA,
+                Pattern::Flat(0.18),
+                CompareMode::Statistical,
+                |params| {
+                    minox_format(params);
+                    all_repeatable_effects(params);
+                    strong_grain(params);
+                    strong_print_glare(params);
+                },
+            ),
+            GRAIN_GLARE_MEAN_LIMIT,
+            GRAIN_GLARE_STD_LIMIT,
         ),
     ]
 }
@@ -477,6 +507,15 @@ fn make_case_sized(
         mode,
         pattern,
         params,
+        stat_limits: None,
+    }
+}
+
+fn with_stat_limits(case: CaseSpec, mean: f64, std: f64) -> CaseSpec {
+    debug_assert_eq!(case.mode, CompareMode::Statistical);
+    CaseSpec {
+        stat_limits: Some(StatLimits { mean, std }),
+        ..case
     }
 }
 
@@ -609,6 +648,12 @@ mod tests {
                 "grain_glare_all_effects_128_4p5"
             ]
         );
+        for name in statistical {
+            let case = find_case(name).expect("statistical case");
+            let limits = case.stat_limits.expect("statistical limits");
+            assert!(limits.mean > 0.0 && limits.std > 0.0, "{name}");
+        }
+        assert_eq!(find_case("flat_018").expect("pixel case").stat_limits, None);
     }
 
     #[test]

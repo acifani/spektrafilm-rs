@@ -63,9 +63,9 @@ struct CheckArgs {
     /// Largest allowed 8-bit step in pixel comparisons.
     #[arg(long, default_value_t = 0)]
     max_8bit_step: u8,
-    /// Largest allowed mean or standard-deviation delta in 8-bit units.
-    #[arg(long, default_value_t = 1.0)]
-    stat_tolerance: f64,
+    /// Override the per-case mean/std limits for every case.
+    #[arg(long, value_name = "DELTA")]
+    stat_tolerance: Option<f64>,
 }
 
 fn main() -> ExitCode {
@@ -123,6 +123,8 @@ fn render(args: RenderArgs) -> Result<ExitCode> {
             print: spec.print.to_string(),
             scan_film: spec.scan_film,
             blake3: hash,
+            stat_mean_limit: spec.stat_limits.map(|limits| limits.mean),
+            stat_std_limit: spec.stat_limits.map(|limits| limits.std),
             params,
         });
         println!(
@@ -158,11 +160,10 @@ fn render(args: RenderArgs) -> Result<ExitCode> {
 }
 
 fn check(args: CheckArgs) -> Result<ExitCode> {
-    if !args.stat_tolerance.is_finite() || args.stat_tolerance < 0.0 {
-        bail!(
-            "--stat-tolerance must be a finite non-negative number, got {}",
-            args.stat_tolerance
-        );
+    if let Some(tolerance) = args.stat_tolerance
+        && (!tolerance.is_finite() || tolerance < 0.0)
+    {
+        bail!("--stat-tolerance must be a finite non-negative number, got {tolerance}");
     }
     let selected = case::select_cases(&args.cases)?;
     let manifest_path = args.reference.join("manifest.json");
@@ -207,9 +208,13 @@ fn check(args: CheckArgs) -> Result<ExitCode> {
         }
     }
 
+    let stat_limit_text = match args.stat_tolerance {
+        Some(tolerance) => format!("mean/std override {tolerance}"),
+        None => "per-case mean/std limits".to_string(),
+    };
     println!(
-        "summary: {passed} passed, {failed} failed (max 8-bit step {}, mean/std tolerance {})",
-        args.max_8bit_step, args.stat_tolerance
+        "summary: {passed} passed, {failed} failed (max 8-bit step {}, {stat_limit_text})",
+        args.max_8bit_step
     );
 
     if failed == 0 {
@@ -322,12 +327,23 @@ fn check_one_case(spec: &CaseSpec, manifest: &Manifest, args: &CheckArgs) -> Res
                     }
                 }
                 CompareMode::Statistical => {
-                    match compare::compare_statistics(reference, candidate, args.stat_tolerance) {
-                        Ok(report) => {
-                            reasons.extend(report.failure_reasons());
-                            statistical_report = Some(report);
+                    if let Some(limits) = spec.stat_limits {
+                        let mean_tolerance = args.stat_tolerance.unwrap_or(limits.mean);
+                        let std_tolerance = args.stat_tolerance.unwrap_or(limits.std);
+                        match compare::compare_statistics(
+                            reference,
+                            candidate,
+                            mean_tolerance,
+                            std_tolerance,
+                        ) {
+                            Ok(report) => {
+                                reasons.extend(report.failure_reasons());
+                                statistical_report = Some(report);
+                            }
+                            Err(error) => reasons.push(error.to_string()),
                         }
-                        Err(error) => reasons.push(error.to_string()),
+                    } else {
+                        reasons.push("statistical case has no limits".to_string());
                     }
                 }
             }
@@ -388,7 +404,7 @@ fn print_statistical_line(
         .map(|worst| format!("channel {} {}", worst.channel, worst.metric.as_str()))
         .unwrap_or_else(|| "none".to_string());
     println!(
-        "{name}: {} statistical ref_mean={} cand_mean={} ref_std={} cand_std={} ref_p01={} cand_p01={} ref_p50={} cand_p50={} ref_p99={} cand_p99={} mean_std_max_delta={:.6} worst={}{}",
+        "{name}: {} statistical ref_mean={} cand_mean={} ref_std={} cand_std={} ref_p01={} cand_p01={} ref_p50={} cand_p50={} ref_p99={} cand_p99={} max_mean_delta={:.6} max_std_delta={:.6} mean_limit={:.6} std_limit={:.6} worst={}{}",
         status(passed),
         stats_values(report.reference, |stats| stats.mean),
         stats_values(report.candidate, |stats| stats.mean),
@@ -400,7 +416,10 @@ fn print_statistical_line(
         stats_values(report.candidate, |stats| stats.p50),
         stats_values(report.reference, |stats| stats.p99),
         stats_values(report.candidate, |stats| stats.p99),
-        report.max_abs_delta,
+        report.max_mean_delta,
+        report.max_std_delta,
+        report.mean_tolerance,
+        report.std_tolerance,
         worst,
         suffix(reasons)
     );
