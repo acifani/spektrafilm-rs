@@ -1,6 +1,6 @@
 # Browser editor spec
 
-**Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. Implementation needs the approval in G3.
+**Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. The [implementation plan](plan.md) is proposed, and G3 must be met before work starts.
 
 IDs are permanent. To change an entry, get the owner's approval. Then edit the entry in a pull request that states the reason and links the evidence. Task boards track work and hold discussion. Decisions change only here and in the ADRs.
 
@@ -160,4 +160,4 @@ Speed tests record the computer, browser, image size, build type, and thread cou
 6. **Export.** Deliver E1 to E3, and prove T5 and A3.
 7. **Speed and release checks.** Test on both computers, and answer O6. G2 covers release.
 
-If a check fails in milestone 2, get the owner's decision before dependent work starts. RAW decoder work does not depend on the GPU work. It can run at the same time once milestone 1 provides the automated checks it needs.
+If a check fails in milestone 2, get the owner's decision before dependent work starts. The RAW milestone can start when milestone 1 provides its automated checks, and it can run alongside milestones 2 and 3. The tickets set the exact order and prevent overlapping changes.
