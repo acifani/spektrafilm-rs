@@ -1,4 +1,4 @@
-/// wgpu compute backend — dispatches WGSL shaders on GPU via Metal/Vulkan/DX12.
+//! wgpu compute backend — dispatches WGSL shaders on GPU via Metal/Vulkan/DX12.
 
 #[cfg(feature = "wgpu-backend")]
 use std::borrow::Cow;
