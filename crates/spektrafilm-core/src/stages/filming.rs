@@ -486,6 +486,7 @@ pub fn develop(
             grain.blur,
             grain.n_sub_layers,
             grain.monochrome,
+            grain.seed,
             backend,
         );
         print_stage_timing(stage_timings, "filming_develop.grain", t);

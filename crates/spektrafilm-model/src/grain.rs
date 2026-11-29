@@ -111,6 +111,7 @@ pub fn apply_grain_to_density(
     grain_blur: f32,
     n_sub_layers: u32,
     monochrome: bool,
+    seed_base: u64,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let stage_timings = stage_timings_enabled();
@@ -147,7 +148,7 @@ pub fn apply_grain_to_density(
                 // from channel 0's RNG stream (upstream n_channels==1 has a
                 // single emulsion, seed ch=0).
                 let seed_ch = if monochrome { 0 } else { ch as u64 };
-                let seed = seed_ch + (sl as u64) * 10;
+                let seed = seed_base + seed_ch + (sl as u64) * 10;
                 let g = layer_particle_model(
                     &density_ch,
                     w,
