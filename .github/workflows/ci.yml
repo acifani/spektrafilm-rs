@@ -23,8 +23,41 @@ env:
   RUST_VERSION: "1.100.1"
 
 jobs:
+  # A change is docs-only if every changed file is in docs/ or is a Markdown
+  # file at the root. Anything else runs every check, and so does an empty list.
+  changes:
+    name: Find changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.find.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: find
+        run: |
+          # --no-renames also lists the old path of a moved file.
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          code=false
+          # A pull request into another branch can be moved to main later
+          # without a new run, so only skip checks when the base is main.
+          [ "${GITHUB_BASE_REF:-main}" = main ] || code=true
+          [ -n "$files" ] || code=true
+          while IFS= read -r file; do
+            case "$file" in
+              docs/*) ;;
+              */*) code=true ;;
+              *.md) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   format:
     name: Format
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +69,8 @@ jobs:
 
   lint:
     name: Lint
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -68,6 +103,8 @@ jobs:
 
   test:
     name: Build and test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -112,6 +149,8 @@ jobs:
 
   f64:
     name: Build and test f64
+    needs: changes
+    if: needs.changes.outputs.code != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -133,18 +172,24 @@ jobs:
       - name: Test the engine in f64
         run: cargo test --locked -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core --features precision-f64
 
-  # The only required check. It fails unless every job above succeeds.
+  # The only required check. The other jobs must all succeed, or all be
+  # skipped for a docs-only change.
   required:
     name: CI result
     if: always()
-    needs: [format, lint, test, f64]
+    needs: [changes, format, lint, test, f64]
     runs-on: ubuntu-latest
     steps:
       - name: Check every job result
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULTS: ${{ needs.format.result }} ${{ needs.lint.result }} ${{ needs.test.result }} ${{ needs.f64.result }}
         run: |
-          echo "$RESULTS"
+          echo "changes: $CHANGES, code: $CODE, results: $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          expected=success
+          if [ "$CODE" = false ]; then expected=skipped; fi
           for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
+            [ "$result" = "$expected" ] || exit 1
           done
