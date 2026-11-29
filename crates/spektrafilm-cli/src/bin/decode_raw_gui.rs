@@ -17,7 +17,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
 use spektrafilm_math::precision::to_f32;
-use spektrafilm_photo::{PhotoFormat, decode_photo};
+use spektrafilm_photo::{PhotoFormat, decode_photo_file};
 use tiff::encoder::{TiffEncoder, colortype::RGB32Float};
 
 fn main() -> Result<()> {
@@ -32,8 +32,8 @@ fn main() -> Result<()> {
     let output = Path::new(&output);
 
     eprintln!("[decode_raw_gui] decoding {} via rawler …", input.display());
-    let bytes = std::fs::read(input).with_context(|| format!("opening {}", input.display()))?;
-    let photo = decode_photo(bytes, PhotoFormat::Raw)
+    let file = File::open(input).with_context(|| format!("opening {}", input.display()))?;
+    let photo = decode_photo_file(file, PhotoFormat::Raw)
         .with_context(|| format!("decoding {}", input.display()))?;
     let (w, h) = (photo.image.width, photo.image.height);
     let floats: Vec<f32> = photo.image.data.into_iter().map(to_f32).collect();

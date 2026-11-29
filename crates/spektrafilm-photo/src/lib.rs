@@ -56,8 +56,10 @@ pub struct DecodedPhoto {
 pub enum PhotoLoadError {
     #[error("could not read photo file: {0}")]
     ReadFile(#[source] std::io::Error),
-    #[error("raster photo file changed size while reading")]
-    RasterFileSizeChanged,
+    #[error("photo file changed size while reading")]
+    FileSizeChanged,
+    #[error("encoded photo exceeds the {budget_bytes}-byte input limit")]
+    EncodedPhotoTooLarge { budget_bytes: u64 },
     #[error("could not detect raster photo format: {0}")]
     DetectRaster(#[source] std::io::Error),
     #[error("unsupported raster photo format: {0}")]
@@ -76,42 +78,41 @@ pub enum PhotoLoadError {
 
 /// Decodes file bytes without applying orientation to the pixels.
 pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto, PhotoLoadError> {
-    let budget_bytes = RASTER_MEMORY_BUDGET.min(isize::MAX as u64);
-    decode_with_raster_budget(bytes, format, budget_bytes)
+    let budget_bytes = PHOTO_MEMORY_BUDGET.min(isize::MAX as u64);
+    decode_with_budget(bytes, format, budget_bytes)
 }
 
 /// Decodes a photo from a newly opened file.
-pub fn decode_photo_file(
-    mut file: File,
+pub fn decode_photo_file(file: File, format: PhotoFormat) -> Result<DecodedPhoto, PhotoLoadError> {
+    let budget_bytes = PHOTO_MEMORY_BUDGET.min(isize::MAX as u64);
+    decode_file_with_budget(file, format, budget_bytes)
+}
+
+fn decode_file_with_budget(
+    file: File,
     format: PhotoFormat,
+    budget_bytes: u64,
 ) -> Result<DecodedPhoto, PhotoLoadError> {
-    let budget_bytes = RASTER_MEMORY_BUDGET.min(isize::MAX as u64);
-    let bytes = if format == PhotoFormat::Raw {
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(PhotoLoadError::ReadFile)?;
-        bytes
-    } else {
-        let len = file.metadata().map_err(PhotoLoadError::ReadFile)?.len();
-        read_raster_bytes(file, len, budget_bytes)?
-    };
-    decode_with_raster_budget(bytes, format, budget_bytes)
+    let len = file.metadata().map_err(PhotoLoadError::ReadFile)?.len();
+    let bytes = read_photo_bytes(file, len, budget_bytes)?;
+    decode_with_budget(bytes, format, budget_bytes)
 }
 
 // An uncompressed 60 MP RGB32F TIFF needs about 2.16 GB for the file,
 // decoded pixels, and TIFF's internal pixel buffer. Converting 60 MP
 // from RGB32F to f64 Scalar also needs up to 2.16 GB in a later phase.
-const RASTER_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+const PHOTO_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
 
-fn read_raster_bytes(
+fn read_photo_bytes(
     mut reader: impl Read,
     len: u64,
     budget_bytes: u64,
 ) -> Result<Vec<u8>, PhotoLoadError> {
     if len > budget_bytes {
-        return Err(PhotoLoadError::RasterTooLarge { budget_bytes });
+        return Err(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes });
     }
-    let len = usize::try_from(len).map_err(|_| PhotoLoadError::RasterTooLarge { budget_bytes })?;
+    let len =
+        usize::try_from(len).map_err(|_| PhotoLoadError::EncodedPhotoTooLarge { budget_bytes })?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(len)
@@ -123,15 +124,18 @@ fn read_raster_bytes(
     match reader.read_exact(&mut [0]) {
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(bytes),
         Err(error) => Err(PhotoLoadError::ReadFile(error)),
-        Ok(()) => Err(PhotoLoadError::RasterFileSizeChanged),
+        Ok(()) => Err(PhotoLoadError::FileSizeChanged),
     }
 }
 
-fn decode_with_raster_budget(
+fn decode_with_budget(
     bytes: Vec<u8>,
     format: PhotoFormat,
     budget_bytes: u64,
 ) -> Result<DecodedPhoto, PhotoLoadError> {
+    let decode_budget = budget_bytes
+        .checked_sub(bytes.capacity() as u64)
+        .ok_or(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes })?;
     let (codec, color_space) = match format {
         PhotoFormat::Raw => return decode_raw(bytes),
         PhotoFormat::Png => (Some(ImageFormat::Png), PhotoColorSpace::LinearSrgb),
@@ -147,10 +151,7 @@ fn decode_with_raster_budget(
     };
 
     // PNG needs its internal limit before the decoder is constructed.
-    let decoder_budget = budget_bytes
-        .checked_sub(bytes.capacity() as u64)
-        .ok_or_else(too_large)?
-        / 2;
+    let decoder_budget = decode_budget / 2;
     let mut limits = Limits::default();
     limits.max_alloc = Some(decoder_budget);
     let mut reader = ImageReader::new(Cursor::new(bytes));
@@ -288,13 +289,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_an_encoded_raster_over_budget_before_reading() {
+    fn rejects_native_raw_over_the_encoded_budget() {
+        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let result = decode_file_with_budget(file, PhotoFormat::Raw, 1);
+        let Err(error) = result else {
+            panic!("expected an encoded size error");
+        };
+        assert!(
+            matches!(
+                error,
+                PhotoLoadError::EncodedPhotoTooLarge { budget_bytes: 1 }
+            ),
+            "expected an encoded size error, got {error:?}",
+        );
+    }
+
+    #[test]
+    fn rejects_raw_bytes_over_the_encoded_budget() {
+        let result = decode_with_budget(b"photo".to_vec(), PhotoFormat::Raw, 1);
+        let Err(error) = result else {
+            panic!("expected an encoded size error");
+        };
+        assert!(
+            matches!(
+                error,
+                PhotoLoadError::EncodedPhotoTooLarge { budget_bytes: 1 }
+            ),
+            "expected an encoded size error, got {error:?}",
+        );
+    }
+
+    #[test]
+    fn rejects_encoded_input_over_budget_before_reading() {
         let mut input = Cursor::new(b"photo");
-        let result = read_raster_bytes(&mut input, 5, 4);
+        let result = read_photo_bytes(&mut input, 5, 4);
         assert!(
             matches!(
                 result,
-                Err(PhotoLoadError::RasterTooLarge { budget_bytes: 4 })
+                Err(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes: 4 })
             ),
             "expected a size error, got {result:?}",
         );
@@ -302,25 +334,25 @@ mod tests {
     }
 
     #[test]
-    fn accepts_an_encoded_raster_at_the_budget() {
-        let bytes = read_raster_bytes(Cursor::new(b"photo"), 5, 5).unwrap();
+    fn accepts_encoded_input_at_the_budget() {
+        let bytes = read_photo_bytes(Cursor::new(b"photo"), 5, 5).unwrap();
         assert_eq!(bytes, b"photo");
     }
 
     #[test]
-    fn rejects_a_raster_that_grows_without_reading_the_full_file() {
+    fn rejects_input_that_grows_without_reading_the_full_file() {
         let mut input = Cursor::new(b"photo plus extra bytes");
-        let result = read_raster_bytes(&mut input, 5, 5);
+        let result = read_photo_bytes(&mut input, 5, 5);
         assert!(
-            matches!(result, Err(PhotoLoadError::RasterFileSizeChanged)),
+            matches!(result, Err(PhotoLoadError::FileSizeChanged)),
             "expected a size-change error, got {result:?}",
         );
         assert_eq!(input.position(), 6);
     }
 
     #[test]
-    fn reports_a_raster_that_ends_early() {
-        let result = read_raster_bytes(Cursor::new(b"photo"), 6, 6);
+    fn reports_input_that_ends_early() {
+        let result = read_photo_bytes(Cursor::new(b"photo"), 6, 6);
         assert!(
             matches!(result, Err(PhotoLoadError::ReadFile(ref error)) if error.kind() == std::io::ErrorKind::UnexpectedEof),
             "expected an early EOF error, got {result:?}",
@@ -330,12 +362,12 @@ mod tests {
     #[test]
     fn raster_budget_fits_a_60_mp_float_tiff() {
         let decoded_bytes = 60_000_000 * 3 * size_of::<f32>() as u64;
-        let decoder_budget = (RASTER_MEMORY_BUDGET - decoded_bytes) / 2;
+        let decoder_budget = (PHOTO_MEMORY_BUDGET - decoded_bytes) / 2;
         assert!(raster_buffers_fit(
             (10_000, 6_000),
             decoded_bytes,
             decoder_budget,
-            RASTER_MEMORY_BUDGET,
+            PHOTO_MEMORY_BUDGET,
         ));
     }
 
@@ -386,7 +418,7 @@ mod tests {
                 .write_to(&mut encoded, codec)
                 .unwrap();
 
-            let result = decode_with_raster_budget(encoded.into_inner(), format, budget_bytes);
+            let result = decode_with_budget(encoded.into_inner(), format, budget_bytes);
             assert!(
                 matches!(
                     result,
