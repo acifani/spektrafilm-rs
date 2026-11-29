@@ -171,6 +171,10 @@ jobs:
         run: cargo build --locked -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64
       - name: Test the engine in f64
         run: cargo test --locked -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core --features precision-f64
+      - name: Test the references in f64
+        run: cargo test --locked -p spektrafilm-refs --features precision-f64
+      - name: Check reference sensitivity in f64
+        run: cargo test --locked -p spektrafilm-refs --features precision-f64 --test sensitivity -- --ignored --nocapture
 
   # The only required check. The other jobs must all succeed, or all be
   # skipped for a docs-only change.
