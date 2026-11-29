@@ -169,6 +169,68 @@ fn render_passes_then_one_channel_change_fails_the_check() {
 }
 
 #[test]
+fn edited_manifest_settings_fail_the_check() {
+    let temp = TempDir::new("settings");
+    let data_dir = repo_root().join("data");
+    let reference = temp.path().join("refs");
+    let reference_text = reference.to_string_lossy().to_string();
+    let data_text = data_dir.to_string_lossy().to_string();
+
+    let render = run(&[
+        "render",
+        "--out",
+        &reference_text,
+        "--data-dir",
+        &data_text,
+        "--case",
+        "flat_018",
+    ]);
+    assert!(
+        render.status.success(),
+        "render failed:\nstdout:\n{}\nstderr:\n{}",
+        stdout(&render),
+        stderr(&render)
+    );
+
+    let manifest_path = reference.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest_path).expect("read manifest");
+    let mut manifest: serde_json::Value = serde_json::from_str(&text).expect("parse manifest");
+    assert_eq!(
+        manifest["cases"][0]["params"]["camera"]["auto_exposure"],
+        serde_json::json!(false)
+    );
+    manifest["cases"][0]["params"]["camera"]["auto_exposure"] = serde_json::json!(true);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).expect("serialize manifest") + "\n",
+    )
+    .expect("write edited manifest");
+
+    let check = run(&[
+        "check",
+        "--reference",
+        &reference_text,
+        "--data-dir",
+        &data_text,
+        "--case",
+        "flat_018",
+    ]);
+    let check_stdout = stdout(&check);
+    assert_eq!(
+        check.status.code(),
+        Some(1),
+        "check should exit non-zero:\nstdout:\n{check_stdout}\nstderr:\n{}",
+        stderr(&check)
+    );
+    assert!(check_stdout.contains("flat_018: FAIL"));
+    assert!(check_stdout.contains("max_8bit_step=0"));
+    assert!(
+        check_stdout.contains("recorded runtime settings differ from current case settings"),
+        "missing settings mismatch: {check_stdout}"
+    );
+}
+
+#[test]
 fn output_inside_the_repository_is_refused() {
     let data_dir = repo_root().join("data");
     let inside = repo_root()

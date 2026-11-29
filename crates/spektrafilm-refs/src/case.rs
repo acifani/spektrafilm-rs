@@ -189,6 +189,28 @@ pub fn all_cases() -> Vec<CaseSpec> {
             },
         ),
         make_case(
+            "scanner_lens_blur_hard_edge",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                params.scanner.lens_blur = 1.0;
+                params.scanner.unsharp_mask = [0.0, 0.0];
+            },
+        ),
+        make_case(
+            "scanner_unsharp_hard_edge",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                params.scanner.lens_blur = 0.0;
+                params.scanner.unsharp_mask = [0.7, 0.7];
+            },
+        ),
+        make_case(
             "scanner_blur_hard_edge",
             GOLD_200,
             PORTRA_ENDURA,
@@ -208,6 +230,17 @@ pub fn all_cases() -> Vec<CaseSpec> {
             |params| {
                 minox_format(params);
                 params.enlarger.diffusion_filter.active = true;
+            },
+        ),
+        make_large_case(
+            "camera_diffusion_128_4p5",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                minox_format(params);
+                params.camera.diffusion_filter.active = true;
             },
         ),
         make_case(
@@ -435,6 +468,7 @@ fn effects_off(params: &mut RuntimeParams) {
 fn all_repeatable_effects(params: &mut RuntimeParams) {
     params.film_render.halation.active = true;
     params.film_render.dir_couplers.active = true;
+    params.camera.diffusion_filter.active = true;
     params.enlarger.diffusion_filter.active = true;
     params.scanner.lens_blur = 1.0;
     params.scanner.unsharp_mask = [0.7, 0.7];
@@ -459,7 +493,7 @@ mod tests {
     #[test]
     fn cases_have_unique_names_and_expected_coverage() {
         let cases = all_cases();
-        assert_eq!(cases.len(), 19);
+        assert_eq!(cases.len(), 22);
         let mut names: Vec<&str> = cases.iter().map(|case| case.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -470,6 +504,11 @@ mod tests {
             cases
                 .iter()
                 .any(|case| case.params.film_render.grain.active)
+        );
+        assert!(
+            cases
+                .iter()
+                .any(|case| case.params.camera.diffusion_filter.active)
         );
         assert_eq!(
             cases
@@ -526,6 +565,7 @@ mod tests {
         let params = &case.params;
         assert!(params.film_render.halation.active);
         assert!(params.film_render.dir_couplers.active);
+        assert!(params.camera.diffusion_filter.active);
         assert!(params.enlarger.diffusion_filter.active);
         assert_eq!(params.scanner.lens_blur, 1.0);
         assert_eq!(params.scanner.unsharp_mask, [0.7, 0.7]);
@@ -545,6 +585,7 @@ mod tests {
             "dir_couplers_128_4p5",
             "print_glare_128_4p5",
             "enlarger_diffusion_128_4p5",
+            "camera_diffusion_128_4p5",
             "all_effects_128_4p5",
             "grain_flat_128_4p5",
             "grain_glare_all_effects_128_4p5",
@@ -557,6 +598,28 @@ mod tests {
         let nine = find_case("halation_9p0_128").expect("9 mm case");
         assert_eq!(nine.width, LARGE_WIDTH);
         assert_eq!(nine.params.camera.film_format_mm, NINE_MM_FORMAT_MM);
+    }
+
+    #[test]
+    fn scanner_effects_are_covered_separately_and_together() {
+        let lens = find_case("scanner_lens_blur_hard_edge").expect("lens blur case");
+        assert_eq!(lens.params.scanner.lens_blur, 1.0);
+        assert_eq!(lens.params.scanner.unsharp_mask, [0.0, 0.0]);
+
+        let unsharp = find_case("scanner_unsharp_hard_edge").expect("unsharp case");
+        assert_eq!(unsharp.params.scanner.lens_blur, 0.0);
+        assert_eq!(unsharp.params.scanner.unsharp_mask, [0.7, 0.7]);
+
+        let combined = find_case("scanner_blur_hard_edge").expect("combined scanner case");
+        assert_eq!(combined.params.scanner.lens_blur, 1.0);
+        assert_eq!(combined.params.scanner.unsharp_mask, [0.7, 0.7]);
+    }
+
+    #[test]
+    fn camera_diffusion_case_enables_the_camera_filter() {
+        let case = find_case("camera_diffusion_128_4p5").expect("camera diffusion case");
+        assert!(case.params.camera.diffusion_filter.active);
+        assert!(!case.params.enlarger.diffusion_filter.active);
     }
 
     #[test]

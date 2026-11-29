@@ -68,7 +68,11 @@ fn sensitivity_report() {
         "halation_9p0_128",
         "dir_couplers_128_4p5",
         "print_glare_128_4p5",
+        "scanner_lens_blur_hard_edge",
+        "scanner_unsharp_hard_edge",
+        "scanner_blur_hard_edge",
         "enlarger_diffusion_128_4p5",
+        "camera_diffusion_128_4p5",
         "all_effects_128_4p5",
         "grain_flat_128_4p5",
         "grain_glare_all_effects_128_4p5",
@@ -107,6 +111,16 @@ fn sensitivity_report() {
             Twin::Named("hard_edge_128_4p5"),
         ),
         (
+            "scanner_lens_blur_hard_edge",
+            "scanner_lens_blur_hard_edge",
+            Twin::Named("hard_edge"),
+        ),
+        (
+            "scanner_unsharp_hard_edge",
+            "scanner_unsharp_hard_edge",
+            Twin::Named("hard_edge"),
+        ),
+        (
             "scanner_blur_hard_edge",
             "scanner_blur_hard_edge",
             Twin::Named("hard_edge"),
@@ -114,6 +128,11 @@ fn sensitivity_report() {
         (
             "enlarger_diffusion_128_4p5",
             "enlarger_diffusion_128_4p5",
+            Twin::Named("hard_edge_128_4p5"),
+        ),
+        (
+            "camera_diffusion_128_4p5",
+            "camera_diffusion_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
         ),
         (

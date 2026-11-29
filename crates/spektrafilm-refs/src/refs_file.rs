@@ -21,18 +21,23 @@ pub fn encode(values: &[f64]) -> Vec<u8> {
 }
 
 /// Decode little-endian f64 bytes.
+///
+/// `slice::as_chunks` and `usize::is_multiple_of` are newer than the workspace
+/// MSRV (Rust 1.85), so this deliberately uses `chunks_exact(8)` and `% 8`.
+#[allow(clippy::chunks_exact_to_as_chunks, clippy::manual_is_multiple_of)]
 pub fn decode(bytes: &[u8]) -> Result<Vec<f64>> {
-    if !bytes.len().is_multiple_of(std::mem::size_of::<f64>()) {
+    if bytes.len() % 8 != 0 {
         bail!(
             "reference byte length {} is not a multiple of 8",
             bytes.len()
         );
     }
-    let (chunks, remainder) = bytes.as_chunks::<8>();
-    debug_assert!(remainder.is_empty());
-    Ok(chunks
-        .iter()
-        .map(|chunk| f64::from_le_bytes(*chunk))
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|chunk| {
+            let value: [u8; 8] = chunk.try_into().expect("chunk length is always 8");
+            f64::from_le_bytes(value)
+        })
         .collect())
 }
 
