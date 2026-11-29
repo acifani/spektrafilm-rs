@@ -5,4 +5,4 @@ WGSL has no f64, so the GPU can provide fast previews but cannot run the engine 
 ## Consequences
 
 - Each path has its own accuracy limit, and both are measured against the native f64 reference.
-- The speed of a 40 MP f64 export is a known risk. If export is too slow, bring the options to the owner before you change its precision.
+- The speed of a 40 MP f64 export is a known risk. If export is too slow, compare the options before changing its precision.
