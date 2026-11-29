@@ -67,7 +67,7 @@ jobs:
             args: --workspace
           - name: f64
             os: ubuntu-latest
-            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core --features precision-f64
+            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'

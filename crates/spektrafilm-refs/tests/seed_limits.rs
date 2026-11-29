@@ -5,8 +5,10 @@
 //! Run with:
 //! `cargo test -p spektrafilm-refs --features precision-f64 --test seed_limits -- --ignored --nocapture`
 //!
-//! Seeds 1..=10 are the fitting set used to choose the per-case limits. Seeds
-//! 11..=20 are the validation set and must stay inside those limits.
+//! Grain channel streams use `base + 0`, `base + 1`, and `base + 2`, so seeds
+//! closer than 3 share a stream. Both sets therefore step by 3. The fitting set
+//! chooses the per-case limits. The validation set and the default seeds
+//! (grain 0, glare 42) must stay inside those limits.
 
 use std::path::{Path, PathBuf};
 
@@ -14,11 +16,16 @@ use spektrafilm_math::precision::to_f64;
 use spektrafilm_refs::case::{self, CaseSpec, StatLimits};
 use spektrafilm_refs::engine;
 
+/// Fitting seeds, at least 3 apart.
+pub const FITTING_SEEDS: [u32; 10] = [1, 4, 7, 10, 13, 16, 19, 22, 25, 28];
+/// Validation seeds, at least 3 apart and disjoint from the fitting set.
+pub const VALIDATION_SEEDS: [u32; 10] = [31, 34, 37, 40, 43, 46, 49, 52, 55, 58];
+
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
-fn seeded(mut case: CaseSpec, seed: u64) -> CaseSpec {
+fn seeded(mut case: CaseSpec, seed: u32) -> CaseSpec {
     if case.params.film_render.grain.active {
         case.params.film_render.grain.seed = seed;
     }
@@ -78,12 +85,14 @@ fn pairwise_max(a: &[f64], b: &[f64]) -> (f64, f64) {
     (mean, std)
 }
 
-fn measure(name: &str, seeds: &[u64]) -> (f64, f64) {
-    let case = case::find_case(name).unwrap_or_else(|| panic!("missing case {name}"));
-    let rendered: Vec<Vec<f64>> = seeds
+fn render_seeds(case: &CaseSpec, seeds: &[u32]) -> Vec<Vec<f64>> {
+    seeds
         .iter()
         .map(|&seed| render(&seeded(case.clone(), seed)))
-        .collect();
+        .collect()
+}
+
+fn pairwise_maxima(rendered: &[Vec<f64>]) -> (f64, f64) {
     let mut mean = 0.0f64;
     let mut std = 0.0f64;
     for i in 0..rendered.len() {
@@ -99,8 +108,6 @@ fn measure(name: &str, seeds: &[u64]) -> (f64, f64) {
 #[test]
 #[ignore = "manual seed-variation report"]
 fn seed_limits_report() {
-    let early: Vec<u64> = (1..=10).collect();
-    let late: Vec<u64> = (11..=20).collect();
     for name in [
         "print_glare_128_4p5",
         "grain_flat_128_4p5",
@@ -108,14 +115,33 @@ fn seed_limits_report() {
     ] {
         let case = case::find_case(name).expect("case");
         let StatLimits { mean, std } = case.stat_limits.expect("statistical limits");
-        let (early_mean, early_std) = measure(name, &early);
-        let (late_mean, late_std) = measure(name, &late);
+        let fitting = render_seeds(&case, &FITTING_SEEDS);
+        let validation = render_seeds(&case, &VALIDATION_SEEDS);
+        let default = render(&case);
+        let (fitting_mean, fitting_std) = pairwise_maxima(&fitting);
+        let (validation_mean, validation_std) = pairwise_maxima(&validation);
+        let (default_mean, default_std) = fitting
+            .iter()
+            .chain(validation.iter())
+            .map(|other| pairwise_max(&default, other))
+            .fold((0.0f64, 0.0f64), |(mean, std), (other_mean, other_std)| {
+                (mean.max(other_mean), std.max(other_std))
+            });
         println!(
-            "{name}: limits mean={mean:.3} std={std:.3}; seeds 1..=10 max mean={early_mean:.6} std={early_std:.6}; seeds 11..=20 max mean={late_mean:.6} std={late_std:.6}"
+            "{name}: limits mean={mean:.3} std={std:.3}; fitting max mean={fitting_mean:.6} std={fitting_std:.6}; validation max mean={validation_mean:.6} std={validation_std:.6}; default ({}, {}) max mean={default_mean:.6} std={default_std:.6}",
+            case.params.film_render.grain.seed, case.params.print_render.glare.seed
         );
-        assert!(early_mean <= mean, "{name} fitting mean exceeds limit");
-        assert!(early_std <= std, "{name} fitting std exceeds limit");
-        assert!(late_mean <= mean, "{name} validation mean exceeds limit");
-        assert!(late_std <= std, "{name} validation std exceeds limit");
+        assert!(fitting_mean <= mean, "{name} fitting mean exceeds limit");
+        assert!(fitting_std <= std, "{name} fitting std exceeds limit");
+        assert!(
+            validation_mean <= mean,
+            "{name} validation mean exceeds limit"
+        );
+        assert!(validation_std <= std, "{name} validation std exceeds limit");
+        assert!(
+            default_mean <= mean,
+            "{name} default-seed mean exceeds limit"
+        );
+        assert!(default_std <= std, "{name} default-seed std exceeds limit");
     }
 }

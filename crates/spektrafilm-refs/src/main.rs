@@ -125,6 +125,8 @@ fn render(args: RenderArgs) -> Result<ExitCode> {
             blake3: hash,
             stat_mean_limit: spec.stat_limits.map(|limits| limits.mean),
             stat_std_limit: spec.stat_limits.map(|limits| limits.std),
+            grain_seed: Some(spec.grain_seed()),
+            glare_seed: Some(spec.glare_seed()),
             params,
         });
         println!(
@@ -278,6 +280,22 @@ fn check_one_case(spec: &CaseSpec, manifest: &Manifest, args: &CheckArgs) -> Res
         reasons.push(format!(
             "manifest scan_film {} does not match current {}",
             entry.scan_film, spec.scan_film
+        ));
+    }
+    if let Some(seed) = entry.grain_seed
+        && seed != spec.grain_seed()
+    {
+        reasons.push(format!(
+            "manifest grain seed {seed} does not match current {}",
+            spec.grain_seed()
+        ));
+    }
+    if let Some(seed) = entry.glare_seed
+        && seed != spec.glare_seed()
+    {
+        reasons.push(format!(
+            "manifest glare seed {seed} does not match current {}",
+            spec.glare_seed()
         ));
     }
     if entry.params.get() != current_params.get() {

@@ -10,6 +10,10 @@
 //! random-effect twin keeps the repeatable settings so only grain and glare
 //! differ. The sensitivity test in `tests/sensitivity.rs` renders those twins
 //! and proves that every effect is measurable.
+//!
+//! The engine default RNG seeds are grain 0 and glare 42. `CaseSpec::grain_seed`
+//! and `CaseSpec::glare_seed` return the effective values, and the manifest
+//! records them even when the serialized params omit the defaults.
 
 use anyhow::{Result, bail};
 use spektrafilm_core::params::RuntimeParams;
@@ -37,16 +41,41 @@ pub const STRONG_GLARE_PERCENT: f32 = 0.45;
 pub const STRONG_GLARE_BLUR: f32 = 2.0;
 /// Test-only camera lens blur. At 4.5 mm and 128x128 this is about 3.4 px.
 pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
-/// Test-only highlight boost.
+/// Test-only highlight boost for the combined repeatable-effects case.
 pub const HIGHLIGHT_BOOST_EV: f32 = 2.0;
+/// Standalone highlight-boost case. A 3 EV boost over a wider range (measured
+/// 9 8-bit steps against its effects-off twin) leaves room for a one-step
+/// engine error under A5; the default 0.3 range measured only 3 steps.
+pub const HIGHLIGHT_BOOST_CASE_EV: f32 = 3.0;
+pub const HIGHLIGHT_BOOST_CASE_RANGE: f32 = 1.0;
 
-/// Seed-variation limits measured from seeds 1..=10 and validated on 11..=20.
-/// Glare's real spatial standard deviation (~0.14 units) is above this limit.
-pub const PRINT_GLARE_MEAN_LIMIT: f64 = 0.05;
+/// Seed-variation limits in 8-bit units, measured from the fitting seeds
+/// `[1, 4, ..., 28]` and checked against the validation seeds `[31, 34, ..., 58]`
+/// and the default engine seeds (grain 0, glare 42). Seeds step by 3 because
+/// the grain channels use `seed + 0/1/2`.
+///
+/// Glare: fitting mean 0.016/std 0.012, validation 0.020/0.010, default
+/// 0.020/0.009. The mean limit is half an 8-bit step: it is far above the
+/// measured seed variation, below A5's 2-step repeatable tolerance, and well
+/// below the 1.41-unit mean shift from missing glare. Glare's real spatial
+/// standard deviation (~0.14 units) is above the std limit.
+///
+/// Glare's mean limit also fails the constant-average candidate: its mean stays
+/// fixed and its std delta (0.150) exceeds the 0.05 std limit.
+///
+/// Grain: fitting mean 1.104/std 0.602, validation 1.525/0.680, default
+/// 2.047/0.552. Grain plus all effects: fitting 1.195/0.598, validation
+/// 1.126/0.502, default 1.224/0.370. Limits round up from those measurements.
+///
+/// The combined grain-and-glare limit stays above missing glare (mean 1.39 to
+/// 1.42) because grain seed variation already reaches 1.22 there. The glare-only
+/// case is therefore the required detector for missing glare; the combined case
+/// checks that the effects coexist. See `tests/stat_limits.rs`.
+pub const PRINT_GLARE_MEAN_LIMIT: f64 = 0.5;
 pub const PRINT_GLARE_STD_LIMIT: f64 = 0.05;
-pub const GRAIN_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_MEAN_LIMIT: f64 = 2.5;
 pub const GRAIN_STD_LIMIT: f64 = 1.0;
-pub const GRAIN_GLARE_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_GLARE_MEAN_LIMIT: f64 = 1.5;
 pub const GRAIN_GLARE_STD_LIMIT: f64 = 1.0;
 
 pub const GOLD_200: &str = "kodak_gold_200";
@@ -92,6 +121,21 @@ pub struct CaseSpec {
 impl CaseSpec {
     pub fn file_name(&self) -> String {
         format!("{}.f64", self.name)
+    }
+
+    /// Effective grain RNG seed base, including the engine default 0.
+    pub fn grain_seed(&self) -> u32 {
+        self.params.film_render.grain.seed
+    }
+
+    /// Effective glare RNG seed for the stage this case uses: film glare on the
+    /// scan-film path, print glare otherwise. Includes the default 42.
+    pub fn glare_seed(&self) -> u32 {
+        if self.scan_film {
+            self.params.film_render.glare.seed
+        } else {
+            self.params.print_render.glare.seed
+        }
     }
 }
 
@@ -200,7 +244,8 @@ pub fn all_cases() -> Vec<CaseSpec> {
             CompareMode::Pixel,
             |params| {
                 minox_format(params);
-                params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_EV;
+                params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_CASE_EV;
+                params.film_render.halation.boost_range = HIGHLIGHT_BOOST_CASE_RANGE;
             },
         ),
         make_large_case(
@@ -301,7 +346,14 @@ pub fn all_cases() -> Vec<CaseSpec> {
             PORTRA_ENDURA,
             Pattern::Gradient,
             CompareMode::Pixel,
-            |params| params.camera.exposure_compensation_ev = 1.0,
+            |params| {
+                // Keep this case a real +1 EV exposure. Print exposure
+                // compensation (on by default) normalizes the extra EV away,
+                // which left only a 3-step change. Turning it off keeps the
+                // +1 EV and measures 52 steps against its twin.
+                params.camera.exposure_compensation_ev = 1.0;
+                params.enlarger.print_exposure_compensation = false;
+            },
         ),
         make_large_case(
             "all_effects_128_4p5",
@@ -752,10 +804,23 @@ mod tests {
         assert_eq!(case.pattern, Pattern::BrightPatches);
         assert_eq!(
             case.params.film_render.halation.boost_ev,
-            HIGHLIGHT_BOOST_EV
+            HIGHLIGHT_BOOST_CASE_EV
+        );
+        assert_eq!(
+            case.params.film_render.halation.boost_range,
+            HIGHLIGHT_BOOST_CASE_RANGE
         );
         assert!(!case.params.film_render.halation.active);
         assert_eq!(case.params.camera.lens_blur_um, 0.0);
+    }
+
+    #[test]
+    fn exposure_case_keeps_one_ev_and_skips_print_normalization() {
+        let case = find_case("exposure_plus1_gradient").expect("exposure case");
+        assert_eq!(case.params.camera.exposure_compensation_ev, 1.0);
+        assert!(!case.params.enlarger.print_exposure_compensation);
+        assert!(case.params.enlarger.normalize_print_exposure);
+        assert!(!case.params.camera.auto_exposure);
     }
 
     #[test]
