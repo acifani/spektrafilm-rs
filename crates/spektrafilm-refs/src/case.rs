@@ -40,13 +40,33 @@ pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
 /// Test-only highlight boost.
 pub const HIGHLIGHT_BOOST_EV: f32 = 2.0;
 
-/// Seed-variation limits measured from seeds 1..=10 and validated on 11..=20.
-/// Glare's real spatial standard deviation (~0.14 units) is above this limit.
-pub const PRINT_GLARE_MEAN_LIMIT: f64 = 0.05;
+/// Seed-variation limits in 8-bit units, measured from the fitting seeds
+/// `[1, 4, ..., 28]` and checked against the validation seeds `[31, 34, ..., 58]`
+/// and the default engine seeds (grain 0, glare 42). Seeds step by 3 because
+/// the grain channels use `seed + 0/1/2`.
+///
+/// Glare: fitting mean 0.016/std 0.012, validation 0.020/0.010, default
+/// 0.020/0.009. The mean limit is half an 8-bit step: it is far above the
+/// measured seed variation, below A5's 2-step repeatable tolerance, and well
+/// below the 1.41-unit mean shift from missing glare. Glare's real spatial
+/// standard deviation (~0.14 units) is above the std limit.
+///
+/// Glare's mean limit also fails the constant-average candidate: its mean stays
+/// fixed and its std delta (0.150) exceeds the 0.05 std limit.
+///
+/// Grain: fitting mean 1.104/std 0.602, validation 1.525/0.680, default
+/// 2.047/0.552. Grain plus all effects: fitting 1.195/0.598, validation
+/// 1.126/0.502, default 1.224/0.370. Limits round up from those measurements.
+///
+/// The combined grain-and-glare limit stays above missing glare (mean 1.39 to
+/// 1.42) because grain seed variation already reaches 1.22 there. The glare-only
+/// case is therefore the required detector for missing glare; the combined case
+/// checks that the effects coexist. See `tests/stat_limits.rs`.
+pub const PRINT_GLARE_MEAN_LIMIT: f64 = 0.5;
 pub const PRINT_GLARE_STD_LIMIT: f64 = 0.05;
-pub const GRAIN_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_MEAN_LIMIT: f64 = 2.5;
 pub const GRAIN_STD_LIMIT: f64 = 1.0;
-pub const GRAIN_GLARE_MEAN_LIMIT: f64 = 2.0;
+pub const GRAIN_GLARE_MEAN_LIMIT: f64 = 1.5;
 pub const GRAIN_GLARE_STD_LIMIT: f64 = 1.0;
 
 pub const GOLD_200: &str = "kodak_gold_200";
@@ -92,6 +112,21 @@ pub struct CaseSpec {
 impl CaseSpec {
     pub fn file_name(&self) -> String {
         format!("{}.f64", self.name)
+    }
+
+    /// Effective grain RNG seed base, including the engine default 0.
+    pub fn grain_seed(&self) -> u32 {
+        self.params.film_render.grain.seed
+    }
+
+    /// Effective glare RNG seed for the stage this case uses: film glare on the
+    /// scan-film path, print glare otherwise. Includes the default 42.
+    pub fn glare_seed(&self) -> u32 {
+        if self.scan_film {
+            self.params.film_render.glare.seed
+        } else {
+            self.params.print_render.glare.seed
+        }
     }
 }
 

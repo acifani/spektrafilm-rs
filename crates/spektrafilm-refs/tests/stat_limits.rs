@@ -1,6 +1,9 @@
 #![cfg(feature = "precision-f64")]
 
 //! Real-render checks for per-case statistical limits.
+//!
+//! Grain channel streams use `base + 0/1/2`, so independent seeds in these
+//! checks are at least 3 apart.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +16,7 @@ fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
-fn seeded(mut case: CaseSpec, seed: u64) -> CaseSpec {
+fn seeded(mut case: CaseSpec, seed: u32) -> CaseSpec {
     if case.params.film_render.grain.active {
         case.params.film_render.grain.seed = seed;
     }
@@ -26,7 +29,7 @@ fn seeded(mut case: CaseSpec, seed: u64) -> CaseSpec {
     case
 }
 
-fn render(case: &CaseSpec, seed: u64) -> Vec<f64> {
+fn render(case: &CaseSpec, seed: u32) -> Vec<f64> {
     let rendered = engine::render_case(&seeded(case.clone(), seed), &data_dir()).expect("render");
     rendered
         .image
@@ -83,9 +86,29 @@ fn independent_seed_sets_pass_at_the_per_case_limits() {
     ] {
         let case = case::find_case(name).expect("case");
         let a = render(&case, 1);
-        let b = render(&case, 2);
+        let b = render(&case, 4);
         let report = compare_case(&case, &a, &b);
         assert!(report.passed, "{name}: {:?}", report.failure_reasons());
+    }
+}
+
+#[test]
+fn default_engine_seeds_pass_against_an_independent_seed() {
+    for name in [
+        "print_glare_128_4p5",
+        "grain_flat_128_4p5",
+        "grain_glare_all_effects_128_4p5",
+    ] {
+        let case = case::find_case(name).expect("case");
+        let default = engine::render_case(&case, &data_dir()).expect("render");
+        let default: Vec<f64> = default.image.data.iter().map(|&v| to_f64(v)).collect();
+        let other = render(&case, 31);
+        let report = compare_case(&case, &default, &other);
+        assert!(
+            report.passed,
+            "{name}: default seeds 0/42 against seed 31: {:?}",
+            report.failure_reasons()
+        );
     }
 }
 

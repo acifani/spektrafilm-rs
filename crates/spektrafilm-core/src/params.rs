@@ -184,6 +184,11 @@ impl Default for ScannerParams {
     }
 }
 
+/// Default grain RNG seed base. Zero preserves the historical RNG stream.
+pub const DEFAULT_GRAIN_SEED: u32 = 0;
+/// Default glare RNG seed. 42 preserves the historical RNG stream.
+pub const DEFAULT_GLARE_SEED: u32 = 42;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrainParams {
     #[serde(default = "default_true")]
@@ -217,9 +222,11 @@ pub struct GrainParams {
     #[serde(default)]
     pub monochrome: bool,
     /// Grain RNG seed base. Test/provenance control, not a user-facing
-    /// parameter. Default 0 preserves the historical RNG stream.
+    /// parameter. 32 bits matches the GPU `base_seed`, so a CPU seed cannot
+    /// silently diverge from the GPU. Default 0 preserves the historical RNG
+    /// stream; grain channel streams use `seed + 0/1/2`.
     #[serde(default, skip_serializing_if = "is_default_grain_seed")]
-    pub seed: u64,
+    pub seed: u32,
 }
 
 fn default_02_f64() -> f64 {
@@ -237,8 +244,8 @@ fn default_density_min_f64() -> [f64; 3] {
 fn default_uniformity_f64() -> [f64; 3] {
     [0.97, 0.99, 0.97]
 }
-fn is_default_grain_seed(seed: &u64) -> bool {
-    *seed == 0
+fn is_default_grain_seed(seed: &u32) -> bool {
+    *seed == DEFAULT_GRAIN_SEED
 }
 
 impl Default for GrainParams {
@@ -256,7 +263,7 @@ impl Default for GrainParams {
             micro_structure: [0.2, 30.0],
             n_sub_layers: 1,
             monochrome: false,
-            seed: 0,
+            seed: DEFAULT_GRAIN_SEED,
         }
     }
 }
@@ -427,19 +434,20 @@ pub struct GlareParams {
     #[serde(default = "default_half")]
     pub blur: f32,
     /// Glare RNG seed. Test/provenance control, not a user-facing parameter.
-    /// Default 42 preserves the historical RNG stream.
+    /// 32 bits matches the GPU `base_seed`, so a CPU seed cannot silently
+    /// diverge from the GPU. Default 42 preserves the historical RNG stream.
     #[serde(
         default = "default_glare_seed",
         skip_serializing_if = "is_default_glare_seed"
     )]
-    pub seed: u64,
+    pub seed: u32,
 }
 
-fn default_glare_seed() -> u64 {
-    42
+fn default_glare_seed() -> u32 {
+    DEFAULT_GLARE_SEED
 }
 
-fn is_default_glare_seed(seed: &u64) -> bool {
+fn is_default_glare_seed(seed: &u32) -> bool {
     *seed == default_glare_seed()
 }
 
@@ -879,4 +887,29 @@ fn default_17() -> u32 {
 }
 fn default_640() -> u32 {
     640
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn seed_defaults_are_omitted_and_32_bit_limits_are_enforced() {
+        let params = RuntimeParams::default();
+        assert_eq!(params.film_render.grain.seed, DEFAULT_GRAIN_SEED);
+        assert_eq!(params.print_render.glare.seed, DEFAULT_GLARE_SEED);
+
+        let value = serde_json::to_value(&params).expect("serialize defaults");
+        assert!(value["film_render"]["grain"].get("seed").is_none());
+        assert!(value["print_render"]["glare"].get("seed").is_none());
+
+        let mut too_large = value.clone();
+        too_large["film_render"]["grain"]["seed"] = serde_json::json!(4_294_967_296u64);
+        assert!(serde_json::from_value::<RuntimeParams>(too_large).is_err());
+
+        let mut non_default = value;
+        non_default["print_render"]["glare"]["seed"] = serde_json::json!(7u32);
+        let parsed: RuntimeParams = serde_json::from_value(non_default).expect("parse seed 7");
+        assert_eq!(parsed.print_render.glare.seed, 7);
+    }
 }
