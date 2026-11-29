@@ -73,11 +73,3 @@ _Avoid_: unit, count
 **MVP**:
 The first version of the browser editor offered for release.
 _Avoid_: prototype, beta
-
-**Owner**:
-The person who approves this repository's product decisions, color changes, and releases.
-_Avoid_: user (for the owner), maintainer
-
-**Spike**:
-A throwaway test that answers a question and never ships.
-_Avoid_: first version

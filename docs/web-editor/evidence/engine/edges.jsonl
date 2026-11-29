@@ -1,4 +1,0 @@
-{"a":"nat64nb-kodak_gold_200-bare.f64","b":"nat32sw256-bare.f64","edgeMaskPct":14.841969807942709,"pixelsOver1":0,"ofWhichEdge1":0,"pixelsOver2":0,"ofWhichEdge2":0,"pixelsOver10":0,"ofWhichEdge10":0}
-{"a":"nat64nb-kodak_gold_200-spatial.f64","b":"nat32sw256-spatial.f64","edgeMaskPct":14.841969807942709,"pixelsOver1":7602,"ofWhichEdge1":7591,"pixelsOver2":4434,"ofWhichEdge2":4434,"pixelsOver10":513,"ofWhichEdge10":513}
-{"a":"iso-cpu32-halation.f64","b":"iso-sw256-halation.f64","edgeMaskPct":14.841969807942709,"pixelsOver1":6153,"ofWhichEdge1":6153,"pixelsOver2":3843,"ofWhichEdge2":3843,"pixelsOver10":865,"ofWhichEdge10":865}
-{"a":"iso-cpu32-dir.f64","b":"iso-sw256-dir.f64","edgeMaskPct":14.841969807942709,"pixelsOver1":2,"ofWhichEdge1":0,"pixelsOver2":0,"ofWhichEdge2":0,"pixelsOver10":0,"ofWhichEdge10":0}
