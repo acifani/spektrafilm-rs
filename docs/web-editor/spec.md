@@ -1,6 +1,6 @@
 # Browser editor spec
 
-**Status:** The design is agreed. The browser and hardware results in O1 and O4 are pending. Implementation tickets do not exist yet. Implementation needs the approval in G3.
+**Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. Implementation needs the approval in G3.
 
 IDs are permanent. To change an entry, get the owner's approval. Then edit the entry in a pull request that states the reason and links the evidence. Task boards track work and hold discussion. Decisions change only here and in the ADRs.
 
@@ -141,10 +141,10 @@ Speed tests record the computer, browser, image size, build type, and thread cou
 
 ### Open questions
 
-- **O1.** Does the GPU engine start, compile every original shader, and render correctly in each supported browser? A hardware test page, built before the plan, checks the adapter limits and the shaders. Milestone 2 checks startup, rendering, and photo-sized output, including halation.
+- **O1.** Does the GPU engine start, compile every original shader, and render correctly in each supported browser? F25 answers the limit and shader compilation parts for Chrome on the Windows test computer. Milestone 2 checks the other supported setups. On every setup, it also checks engine startup, rendering, and photo-sized output, including halation.
 - **O2.** How long do the first preview and a 40 MP f64 export take, and how much memory do they use, with and without threads? Milestone 2 measures them and proposes targets for the owner to approve.
 - **O3.** Which decoder or demosaic replaces the current X-Trans path, and can it process a 40 MP X-T5 file within browser memory limits? F12 to F14 and F18 to F20 contain the evidence. The final choice follows R4.
-- **O4.** Can egui run the real controls on WebGPU, show a GPU texture without a CPU readback, and meet T4 with an acceptable download size? The hardware test page starts this check. Milestone 2 finishes it.
+- **O4.** Can egui run the real controls on WebGPU, show a GPU texture without a CPU readback, and meet T4 with an acceptable download size? F22 to F25 contain the evidence so far. Milestone 2 finishes the check on every supported setup. It also reviews keyboard use and screen reader support.
 - **O5.** What causes F4, and does it happen on real GPUs at photo size? Which limit should each effect have? Milestone 3 answers these questions, and the owner approves the limits.
 - **O6.** Which host should serve the editor, and what do its logs record? The owner decides before release.
 - **O7.** Which accuracy limit applies to 16-bit TIFF export? Milestone 1 proposes one for the owner to approve.
