@@ -5,10 +5,13 @@
 //! Run with:
 //! `cargo test -p spektrafilm-refs --features precision-f64 --test sensitivity -- --ignored --nocapture`
 //!
-//! Every row compares an effect case with a case that has the same input, size,
-//! film, print, and film format, with effects off. Pixel cases must reach at
-//! least one 8-bit step; statistical cases must exceed the 1.0 8-bit tolerance
-//! in mean, standard deviation, or a quantile.
+//! Each row compares an effect case with a twin that keeps the same input,
+//! size, film, print, and film format. Most twins turn every effect off; the
+//! random-effect twin keeps the repeatable settings so only grain and glare
+//! differ. Pixel cases must reach their per-row 8-bit step target (at least one
+//! step, or three for the low-amplitude boost and exposure cases). Statistical
+//! cases must exceed the 1.0 8-bit mean or standard-deviation tolerance;
+//! quantiles are printed as diagnostics only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,8 +63,9 @@ fn sensitivity_report() {
     for name in [
         "flat_018",
         "hard_edge",
+        "gradient",
         "scanner_blur_hard_edge",
-        "exposure_plus1_flat",
+        "exposure_plus1_gradient",
         "hard_edge_128_4p5",
         "flat_128_4p5",
         "halation_4p5_128",
@@ -97,92 +101,108 @@ fn sensitivity_report() {
     grain_glare_repeatable.params.print_render.glare.active = false;
     let grain_glare_repeatable = render(&grain_glare_repeatable, &data_dir);
 
-    let pairs: Vec<(&str, &str, Twin)> = vec![
+    let pairs: Vec<(&str, &str, Twin, u8)> = vec![
         (
             "halation_4p5_128",
             "halation_4p5_128",
             Twin::Named("hard_edge_128_4p5"),
+            1,
         ),
         (
             "halation_9p0_128",
             "halation_9p0_128",
             Twin::Rendered(&nine_mm_off),
+            1,
         ),
         (
             "format_9p0_vs_4p5",
             "halation_9p0_128",
             Twin::Named("halation_4p5_128"),
+            1,
         ),
         (
             "dir_couplers_128_4p5",
             "dir_couplers_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
+            1,
         ),
         (
             "print_glare_128_4p5",
             "print_glare_128_4p5",
             Twin::Named("flat_128_4p5"),
+            1,
         ),
         (
             "scanner_lens_blur_hard_edge",
             "scanner_lens_blur_hard_edge",
             Twin::Named("hard_edge"),
+            1,
         ),
         (
             "scanner_unsharp_hard_edge",
             "scanner_unsharp_hard_edge",
             Twin::Named("hard_edge"),
+            1,
         ),
         (
             "scanner_blur_hard_edge",
             "scanner_blur_hard_edge",
             Twin::Named("hard_edge"),
+            1,
         ),
         (
             "enlarger_diffusion_128_4p5",
             "enlarger_diffusion_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
+            1,
         ),
         (
             "camera_diffusion_128_4p5",
             "camera_diffusion_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
+            1,
         ),
         (
             "camera_lens_blur_128_4p5",
             "camera_lens_blur_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
+            1,
         ),
         (
             "highlight_boost_128_4p5",
             "highlight_boost_128_4p5",
             Twin::Rendered(&highlight_boost_off),
+            3,
         ),
         (
-            "exposure_plus1_flat",
-            "exposure_plus1_flat",
-            Twin::Named("flat_018"),
+            "exposure_plus1_gradient",
+            "exposure_plus1_gradient",
+            Twin::Named("gradient"),
+            3,
         ),
         (
             "all_effects_128_4p5",
             "all_effects_128_4p5",
             Twin::Rendered(&all_effects_off),
+            1,
         ),
         (
             "grain_flat_128_4p5",
             "grain_flat_128_4p5",
             Twin::Named("flat_128_4p5"),
+            1,
         ),
         (
             "grain_glare_all_effects_128_4p5",
             "grain_glare_all_effects_128_4p5",
             Twin::Rendered(&grain_glare_repeatable),
+            1,
         ),
     ];
 
     println!("{:<36} {:<28} {:<10} result", "effect case", "twin", "mode");
     let mut failures = Vec::new();
-    for (label, effect_name, twin) in pairs {
+    for (label, effect_name, twin, min_steps) in pairs {
         let effect_case = case::find_case(effect_name).expect("effect case");
         let effect = rendered.get(effect_name).expect("rendered effect");
         let (twin_name, twin_rendered, twin_format) = match &twin {
@@ -214,14 +234,15 @@ fn sensitivity_report() {
             compare::CompareMode::Pixel => {
                 let report =
                     compare::compare_pixels(view(twin_rendered), view(effect), 0).expect("compare");
-                let target_met = report.metrics.max_8bit_step >= 1;
+                let target_met = report.metrics.max_8bit_step >= min_steps;
                 println!(
-                    "{:<36} {:<28} {:<10} max_abs={:.9e} max_8bit_step={} at={}",
+                    "{:<36} {:<28} {:<10} max_abs={:.9e} max_8bit_step={} target={} at={}",
                     label,
                     twin_name,
                     "pixel",
                     report.metrics.max_abs_diff,
                     report.metrics.max_8bit_step,
+                    min_steps,
                     report
                         .max_8bit_step_location
                         .map(|l| l.to_string())

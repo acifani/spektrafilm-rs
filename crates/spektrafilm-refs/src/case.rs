@@ -5,9 +5,11 @@
 //! Spatial effects use 128x128 input at a 4.5 mm film format (Minox), so one
 //! pixel is about 35 um and the um-scale kernels span several pixels.
 //!
-//! Effect cases have a twin with the same input, size, film format, and all
-//! effects off. The sensitivity test in `tests/sensitivity.rs` renders those
-//! twins and proves that each effect is measurable.
+//! Each effect case is paired with a sensitivity twin that keeps the same input,
+//! size, film, print, and film format. Most twins turn every effect off; the
+//! random-effect twin keeps the repeatable settings so only grain and glare
+//! differ. The sensitivity test in `tests/sensitivity.rs` renders those twins
+//! and proves that every effect is measurable.
 
 use anyhow::{Result, bail};
 use spektrafilm_core::params::RuntimeParams;
@@ -36,7 +38,7 @@ pub const STRONG_GLARE_BLUR: f32 = 2.0;
 /// Test-only camera lens blur. At 4.5 mm and 128x128 this is about 3.4 px.
 pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
 /// Test-only highlight boost.
-pub const HIGHLIGHT_BOOST_EV: f32 = 1.0;
+pub const HIGHLIGHT_BOOST_EV: f32 = 2.0;
 
 pub const GOLD_200: &str = "kodak_gold_200";
 pub const PORTRA_ENDURA: &str = "kodak_portra_endura";
@@ -272,10 +274,10 @@ pub fn all_cases() -> Vec<CaseSpec> {
             },
         ),
         make_case(
-            "exposure_plus1_flat",
+            "exposure_plus1_gradient",
             GOLD_200,
             PORTRA_ENDURA,
-            Pattern::Flat(0.18),
+            Pattern::Gradient,
             CompareMode::Pixel,
             |params| params.camera.exposure_compensation_ev = 1.0,
         ),
@@ -400,7 +402,7 @@ pub fn input_image(case: &CaseSpec) -> ImageBuf {
                         (true, true) => 0.18,
                         (false, true) => 1.0,
                         (true, false) => 2.0,
-                        (false, false) => 4.0,
+                        (false, false) => 2.2,
                     };
                     [value, value, value]
                 }
