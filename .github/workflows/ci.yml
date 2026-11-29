@@ -15,6 +15,8 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  # Build OpenBLAS for one CPU type so that all Linux runners can share the cache.
+  OPENBLAS_TARGET: haswell
 
 jobs:
   test:
@@ -30,16 +32,14 @@ jobs:
       - id: check
         run: |
           git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
-          # OpenBLAS is built for this CPU, so only share builds between matching CPUs.
-          echo "cpu=$(grep -m2 -E '^(model name|flags)' /proc/cpuinfo | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - if: steps.check.outputs.code
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             target
-          key: test-${{ steps.check.outputs.cpu }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: test-${{ steps.check.outputs.cpu }}-
+          key: test-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-haswell-
       - if: steps.check.outputs.code
         run: |
           sudo apt-get update -q
