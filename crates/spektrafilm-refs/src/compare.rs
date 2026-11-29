@@ -666,6 +666,22 @@ mod tests {
         }
     }
 
+    /// 16384 values per channel with natural sample mean and standard
+    /// deviation around the requested targets.
+    fn natural_noise_image(seed: u64, mean: f64, std_dev: f64) -> Vec<f64> {
+        const SIDE: usize = 128;
+        const COUNT: usize = SIDE * SIDE;
+        let mut data = vec![0.0; COUNT * 3];
+        for channel in 0..3 {
+            let mut rng =
+                Lcg::new(seed ^ (0x9e37_79b9_7f4a_7c15u64.wrapping_mul(channel as u64 + 1)));
+            for index in 0..COUNT {
+                data[index * 3 + channel] = mean + std_dev * rng.normal();
+            }
+        }
+        data
+    }
+
     /// 16384 values per channel, standardized to an exact mean and standard
     /// deviation so only sampling differences remain.
     fn normalized_noise_image(seed: u64, mean: f64, std_dev: f64) -> Vec<f64> {
@@ -698,24 +714,75 @@ mod tests {
 
     #[test]
     fn independent_noise_samples_pass_when_quantiles_move() {
-        let reference = normalized_noise_image(11, 0.5, 20.0 / 255.0);
-        let candidate = normalized_noise_image(29, 0.5, 20.0 / 255.0);
+        let reference = natural_noise_image(11, 0.5, 20.0 / 255.0);
+        let candidate = natural_noise_image(29, 0.5, 20.0 / 255.0);
         let report =
             compare_statistics(view(128, 128, &reference), view(128, 128, &candidate), 1.0)
                 .expect("same size");
 
-        assert!(report.passed);
-        assert!(report.max_abs_delta <= 1.0);
+        let max_mean_delta = report
+            .delta
+            .iter()
+            .map(|delta| delta.mean.abs())
+            .fold(0.0, f64::max);
+        let max_std_delta = report
+            .delta
+            .iter()
+            .map(|delta| delta.std.abs())
+            .fold(0.0, f64::max);
         let max_quantile_delta = report
             .delta
             .iter()
             .flat_map(|delta| [delta.p01.abs(), delta.p50.abs(), delta.p99.abs()])
             .fold(0.0, f64::max);
+        println!(
+            "independent samples: max mean delta={max_mean_delta:.6}, max std delta={max_std_delta:.6}, max quantile delta={max_quantile_delta:.6}, max_abs_delta={:.6}",
+            report.max_abs_delta
+        );
+
+        assert!(report.passed);
+        assert!(report.max_abs_delta > 0.0);
+        assert!(report.max_abs_delta <= 1.0);
         assert!(
             max_quantile_delta > 1.0,
             "expected diagnostic quantile movement, got {max_quantile_delta}"
         );
         assert!(report.failure_reasons().is_empty());
+    }
+
+    #[test]
+    fn two_unit_spread_change_fails_while_the_mean_stays_within_tolerance() {
+        // Same underlying normals, scaled to different standard deviations.
+        let reference = natural_noise_image(41, 0.5, 20.0 / 255.0);
+        let candidate = natural_noise_image(41, 0.5, 22.0 / 255.0);
+        let report =
+            compare_statistics(view(128, 128, &reference), view(128, 128, &candidate), 1.0)
+                .expect("same size");
+
+        let max_mean_delta = report
+            .delta
+            .iter()
+            .map(|delta| delta.mean.abs())
+            .fold(0.0, f64::max);
+        let max_std_delta = report
+            .delta
+            .iter()
+            .map(|delta| delta.std.abs())
+            .fold(0.0, f64::max);
+        println!(
+            "spread change: max mean delta={max_mean_delta:.6}, max std delta={max_std_delta:.6}"
+        );
+
+        assert!(!report.passed);
+        assert!(max_mean_delta <= 1.0);
+        assert!(
+            (1.8..=2.2).contains(&max_std_delta),
+            "expected about 2 units of std change, got {max_std_delta}"
+        );
+        assert_eq!(
+            report.worst.map(|worst| worst.metric),
+            Some(StatMetric::Std)
+        );
     }
 
     #[test]
