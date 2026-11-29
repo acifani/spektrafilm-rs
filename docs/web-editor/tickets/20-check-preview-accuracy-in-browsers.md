@@ -6,17 +6,17 @@
 
 **Blocked by:** [14: Test the first page on both test computers](14-test-first-page-on-hardware.md); [19: Render 40 MP photos on the GPU](19-support-40mp-on-the-gpu.md)
 
-**Runs on:** PC and Mac, with the owner
+**Runs on:** PC and Mac
 
 **Areas:** `refs`, `web-bench`
 
 **Spec:** A4, A5, O1, story 20
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 
-- [ ] One action on each browser runs the reference cases, including photo-sized cases, through the web GPU engine and saves the result.
+- [ ] One command runs the reference cases, including photo-sized cases, through the web GPU engine in each browser. It saves the results.
 - [ ] Every supported browser on both test computers meets the limits in the spec. A failure opens a new ticket that blocks this one.
 - [ ] Random effects are compared with the statistical checks in A4.
 - [ ] O1 is answered for every supported setup.

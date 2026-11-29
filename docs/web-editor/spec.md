@@ -2,7 +2,7 @@
 
 **Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. The [implementation plan](plan.md) is proposed, and G3 must be met before work starts.
 
-IDs are permanent. To change an entry, get the owner's approval. Then edit the entry in a pull request that states the reason and links the evidence. Task boards track work and hold discussion. Decisions change only here and in the ADRs.
+IDs are permanent. To change an entry, get the owner's approval. Approval is not needed to record a result, an answer, or a choice that follows a rule in this spec. Then edit the entry in a pull request that states the reason and links the evidence. Task boards track work and hold discussion. Decisions change only here and in the ADRs.
 
 ## Problem statement
 
@@ -45,7 +45,7 @@ Build an open-source photo editor that runs entirely in the browser. A photograp
 29. As a user with an unsupported setup, I want a clear explanation, so that I know why the editor cannot run.
 30. As a user, I want an error when film data does not load, so that I never export wrong colors without knowing.
 31. As a desktop or CLI user, I want my tool to keep working and to receive the shared RAW fixes, so that I get correct results too.
-32. As the owner, I want to review color changes as before-and-after images, so that no result changes without my approval.
+32. As the owner, I want to review color changes as before-and-after images, so that I can review them together without holding up work, and nothing is released without my approval.
 33. As the owner, I want measured results from real computers, so that published speed claims are true.
 34. As a contributor, I want automated checks against reference images, so that I can detect a change in accuracy.
 
@@ -68,7 +68,7 @@ Build an open-source photo editor that runs entirely in the browser. A photograp
 - **T4.** On the MacBook Pro, 95% of slider changes appear within 100 ms on a preview of about 2 MP. This is a target, not a measurement.
 - **T5.** The editor opens, edits, and exports 40 MP X-T5 photos.
 - **T6.** Preview frames go from the GPU to the screen without a CPU readback. Only export and checks read pixels back. O4 tests whether egui can do this.
-- **T7.** Opening a photo, the first preview, and export must also feel fast. O2 sets their targets.
+- **T7.** On the MacBook Pro, with the editor already loaded, the first preview appears within 1 second of choosing a 2 MP PNG. It appears within 5 seconds of choosing a 40 MP X-T5 RAW file. A 40 MP f64 export with all effects on takes at most 60 seconds. All three times apply to the first run and repeat runs. These are targets, not measurements.
 
 ### Accuracy
 
@@ -76,7 +76,7 @@ Build an open-source photo editor that runs entirely in the browser. A photograp
 - **A2.** Before browser implementation starts, save engine reference images that begin from decoded input. First fix the TIFF color space (F9), and then generate any reference that starts from a TIFF file. Engine references must not depend on RAW decoding. Save X-Trans references only after the fixes in R4.
 - **A3.** Export precision follows [ADR-0002](../adr/0002-gpu-preview-f64-cpu-export.md). With the same decoded input and settings, every 8-bit channel value is within 1 step of the native f64 reference. This limit covers repeatable effects.
 - **A4.** Compare repeatable effects pixel by pixel. Compare random effects statistically, because the GPU and CPU use different random generators.
-- **A5.** With effects off, the preview is within 1 step of the native f64 reference. The owner approves the limits for halation and other effects after O5 is answered.
+- **A5.** With effects off, the preview is within 1 step of the native f64 reference. With repeatable effects on, alone or combined, every 8-bit channel value is within 2 steps of the native f64 reference.
 - **A6.** Explain the GPU effect difference (F4) before you set a limit for it. A limit must never hide an unexplained difference.
 - **A7.** If required data does not load, the web app shows an error. It never renders with substitute values (F6).
 
@@ -85,23 +85,26 @@ Build an open-source photo editor that runs entirely in the browser. A photograp
 - **R1.** The MVP requires RAW support. DNG and X-T5 RAF come first. If RAW decoding cannot run in the browser, the owner decides what happens next.
 - **R2.** The MVP also opens 16-bit TIFF, PNG, and JPEG. JPEG needs correct sRGB decoding (F10), and the editor says that JPEG is a less accurate starting point.
 - **R3.** The purpose of current RAW output is limited by [ADR-0004](../adr/0004-fix-raw-decoding-on-all-platforms.md). Current X-Trans output is not a valid port check with more than one thread (F18).
-- **R4.** Before the MVP ships, the shared code gives X-T5 files a proper X-Trans demosaic, keeps highlights linear, and applies the camera's rotation. Compare the candidate decoders and methods on quality, speed, memory, download size, and license (F20). Output must be the same on every run, whatever the thread count.
+- **R4.** Before the MVP ships, the shared code gives X-T5 files a proper X-Trans demosaic, keeps highlights linear, and applies the camera's rotation. To choose a decoder (F20), first remove any option that fails its correctness or repeatability tests, has an incompatible license, or cannot process 40 MP X-T5 files in every supported browser. From the rest, choose the one with the best image quality compared with an independent decoder. If the quality is equivalent, choose by memory use, then speed, then download size. Output must be the same on every run, whatever the thread count.
 - **R5.** Measure the color lost to the linear-sRGB conversion and to clipping negative values, after the X-Trans fix. If the loss is real, fix it before the MVP ships. Compare results with `rawpy`, and allow for expected differences between decoders.
-- **R6.** The owner reviews before-and-after images before any reference image changes.
+- **R6.** Every change to a reference image needs a recorded reason, before-and-after images, and a review by an agent that did not make the change. G1 covers the owner's review.
 - **R7.** Check the license of every test RAW file before it enters the repository. Private photos stay private, because RAW files can contain location data and camera serial numbers.
+- **R8.** For a TIFF file, use its embedded color profile. If it has no profile, treat its values as linear ProPhoto RGB, as the CLI does by default. If its profile cannot be used, show a warning and follow the same rule as for a file with no profile.
 
 ### Editing
 
 - **U1.** Keep every current control. Film, paper, exposure, print exposure, color filters, grain, and halation come first. The rest go under **Advanced**.
 - **U2.** Provide undo and redo, reset, before and after, and a 100% view.
 - **U3.** Undo history lasts until the page closes.
-- **U4.** Start with egui. Switch only if egui fails O4.
+- **U4.** Start with egui. If it fails a required part of O4, G4 applies. Missing screen reader support alone does not count as a failure (U5).
+- **U5.** The MVP requires keyboard use and clear names for controls. It does not require screen reader support. The editor's documentation lists this as a known limit.
 
 ### Export
 
 - **E1.** Export at full resolution in sRGB as 16-bit TIFF, 8-bit PNG, or quality-95 JPEG. Embed an sRGB color profile in all three.
 - **E2.** Keep the current photo metadata behavior (F11). The color profile in E1 is an addition.
 - **E3.** Suggested filenames contain the photo name and the film name. They contain `f64` only if the export used f64.
+- **E4.** Every 16-bit TIFF channel value is within 1 level out of 65,535 of the native f64 reference. This limit covers repeatable effects. A4 covers random effects.
 
 ### Saved data and hosting
 
@@ -113,9 +116,17 @@ Build an open-source photo editor that runs entirely in the browser. A photograp
 
 ### Review and release
 
-- **G1.** Pull requests that change the interface, reference images, or color output wait for the owner's review.
+- **G1.** A change to the interface, reference images, or color output can be merged after its required checks pass and an independent agent reviews it. Color and reference changes need before-and-after images, and interface changes need screenshots. This evidence goes in a review pack. The plan sets the review times, and work continues while a review is open. The final review covers every change that the owner has not accepted. Nothing is released before the owner approves it.
 - **G2.** Each release, public deployment, force-push, data deletion, and upstream issue or pull request needs the owner's approval at the time.
 - **G3.** Implementation starts only after the owner approves the implementation plan.
+- **G4.** Outside the setup session and the review times in the plan, agents ask the owner only in these cases:
+  - A spec limit still cannot be met after the cause is known and the practical fixes have been tried.
+  - egui fails a required part of O4, or no RAW decoder meets the requirements in R4.
+  - A change would remove a feature, a supported setup, or a camera that worked before, or would change another spec decision.
+  - A choice would cost money, affect privacy, or raise a license question.
+  - An action needs approval under G2, or needs access or permission that only the owner can give.
+
+  Only work that depends on the answer waits. The coordinator combines open questions into one message. Each question has a recommendation and says what is waiting.
 
 ## Testing decisions
 
@@ -142,13 +153,13 @@ Speed tests record the computer, browser, image size, build type, and thread cou
 ### Open questions
 
 - **O1.** Does the GPU engine start, compile every original shader, and render correctly in each supported browser? F25 answers the limit and shader compilation parts for Chrome on the Windows test computer. Milestone 2 checks the other supported setups. On every setup, it also checks engine startup, rendering, and photo-sized output, including halation.
-- **O2.** How long do the first preview and a 40 MP f64 export take, and how much memory do they use, with and without threads? Milestone 2 measures them and proposes targets for the owner to approve.
+- **O2.** How long do the first preview and a 40 MP f64 export take, and how much memory do they use, with and without threads? Milestone 2 measures them. T7 sets the targets.
 - **O3.** Which decoder or demosaic replaces the current X-Trans path, and can it process a 40 MP X-T5 file within browser memory limits? F12 to F14 and F18 to F20 contain the evidence. The final choice follows R4.
-- **O4.** Can egui run the real controls on WebGPU, show a GPU texture without a CPU readback, and meet T4 with an acceptable download size? F22 to F25 contain the evidence so far. Milestone 2 finishes the check on every supported setup. It also reviews keyboard use and screen reader support.
-- **O5.** What causes F4, and does it happen on real GPUs at photo size? Which limit should each effect have? Milestone 3 answers these questions, and the owner approves the limits.
+- **O4.** Can egui run the real controls on WebGPU, show a GPU texture without a CPU readback, and meet T4 with an acceptable download size? F22 to F25 contain the evidence so far. Milestone 2 finishes the check on every supported setup. It also checks keyboard use and records any screen reader gaps (U5).
+- **O5.** What causes F4, and does it happen on real GPUs at photo size? Milestone 3 answers these questions. A5 sets the limit.
 - **O6.** Which host should serve the editor, and what do its logs record? The owner decides before release.
-- **O7.** Which accuracy limit applies to 16-bit TIFF export? Milestone 1 proposes one for the owner to approve.
-- **O8.** Which color space applies to a TIFF, and should the editor read its embedded color profile? The change that fixes F9 proposes a rule. The owner approves it, because it changes color output.
+- **O7.** Answered: E4 sets the accuracy limit for 16-bit TIFF export.
+- **O8.** Answered: R8 sets the color rule for TIFF files.
 
 ### Milestones
 
@@ -160,4 +171,4 @@ Speed tests record the computer, browser, image size, build type, and thread cou
 6. **Export.** Deliver E1 to E3, and prove T5 and A3.
 7. **Speed and release checks.** Test on both computers, and answer O6. G2 covers release.
 
-If a check fails in milestone 2, get the owner's decision before dependent work starts. The RAW milestone can start when milestone 1 provides its automated checks, and it can run alongside milestones 2 and 3. The tickets set the exact order and prevent overlapping changes.
+If a check fails in milestone 2, follow G4. The RAW milestone can start when milestone 1 provides its automated checks, and it can run alongside milestones 2 and 3. The tickets set the exact order and prevent overlapping changes.

@@ -10,9 +10,9 @@
 
 **Areas:** `web-open`, `loading`
 
-**Spec:** R2, story 7, story 8, story 9, story 10
+**Spec:** R2, R8, story 7, story 8, story 9, story 10
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 

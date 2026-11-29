@@ -12,11 +12,11 @@
 
 **Spec:** U2, T5, story 16, story 17
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 
-- [ ] **Before** shows the decoded photo without film effects, converted correctly for the screen. The choice of exposure and the method are written down and approved by the owner.
+- [ ] **Before** shows the decoded photo without film effects, converted correctly for the screen. The method and the choice of exposure are documented, and the review pack shows an example.
 - [ ] In the 100% view, one image pixel covers one physical screen pixel. This is tested on both a standard and a high-density screen.
 - [ ] The same area of a full-size f64 export matches the 100% view within the limits for each effect. Grain and glare pass the statistical checks. Edges of the visible area match the full render, with no seams.
 - [ ] At 40 MP, zooming and moving around work on both test computers without running out of memory. While a sharper area loads, the editor makes that clear.

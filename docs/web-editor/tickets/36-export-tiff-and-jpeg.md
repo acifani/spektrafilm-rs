@@ -10,12 +10,12 @@
 
 **Areas:** `web-export`
 
-**Spec:** E1, E2, E3, O7, story 22, story 23
+**Spec:** E1, E2, E3, E4, story 22, story 23
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 
-- [ ] The TIFF has 16 bits per channel and meets the limit for O7. Before compression, the JPEG pixels meet A3. The encoder's quality is 95, and its color detail setting matches the native CLI or has the owner's approval.
+- [ ] The TIFF has 16 bits per channel and meets E4. Before compression, the JPEG pixels meet A3. The JPEG encoder uses quality 95 and the same color detail setting as the native CLI.
 - [ ] Both files have a valid sRGB color profile and no other photo metadata. They open with the correct color in at least two independent programs.
 - [ ] Progress, cancellation, errors, and filenames work the same way as for PNG.

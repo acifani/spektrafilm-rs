@@ -2,7 +2,7 @@
 
 **Milestone:** 4. RAW
 
-**What to build:** The owner chooses a decoder for the desktop and the web, based on image quality and real browser results. The code in this ticket is a spike.
+**What to build:** The project chooses one decoder for the desktop and the web, using the rule in R4 and real browser results. The code in this ticket is a spike.
 
 **Blocked by:** [22: Compare X-T5 decoders on the desktop](22-compare-raw-decoders.md)
 
@@ -12,10 +12,10 @@
 
 **Spec:** R1, R4, O3
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 
 - [ ] Each option from ticket 22 is built for the web. Its download size and its WebAssembly speed and peak memory are recorded on both test computers.
-- [ ] In a supported browser on each test computer, the recommended option decodes a 40 MP X-T5 file. Its output matches its own native output within a stated and explained difference. If no option does this, the owner decides under R1.
-- [ ] The owner reviews matching image crops. The spec records the choice and answers O3.
+- [ ] In every supported browser on both test computers, the chosen option decodes a 40 MP X-T5 file. Its output matches its own native output within a stated and explained difference. If no option does this, G4 applies.
+- [ ] The ticket thread shows how the rule in R4 led to the choice, with matching image crops for every option. The spec records the choice and answers O3.

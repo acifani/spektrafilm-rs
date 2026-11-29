@@ -12,7 +12,7 @@
 
 **Spec:** P1, P2, P3, T2, T6, A7, S3, story 1, story 2, story 29, story 30
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 

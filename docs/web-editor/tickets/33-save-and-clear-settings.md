@@ -12,7 +12,7 @@
 
 **Spec:** S1, S2, S3, story 26, story 27, story 28
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 

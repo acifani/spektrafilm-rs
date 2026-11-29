@@ -8,4 +8,4 @@ Use these documents when their condition applies:
 - **Decisions and their reasons**: read [the ADRs](docs/adr/) before you change where rendering happens, numeric precision, the accuracy target, or RAW output.
 - **Vocabulary**: use the terms in [the glossary](GLOSSARY.md) in docs, task titles, test names, and new code. In existing code, `raw` can mean film exposure.
 
-If your work conflicts with one of these documents, stop. Report the conflict and its ID or ADR number, and wait for the repository owner's decision.
+If your work conflicts with one of these documents, stop the work that conflicts. Report the conflict with its ID or ADR number. For ticket work, report it to the coordinator. The coordinator resolves it if the documents already give the answer. G4 in the spec says when the repository owner must decide. For any other work, ask the owner.

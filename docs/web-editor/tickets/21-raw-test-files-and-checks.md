@@ -4,7 +4,7 @@
 
 **What to build:** One command finds RAW decoding errors, including wrong demosaicing, changed highlights, missing rotation, and output that changes between runs.
 
-**Blocked by:** [07: Approve and save the engine reference images](07-approve-engine-references.md)
+**Blocked by:** [07: Check and save the engine reference images](07-save-engine-references.md)
 
 **Runs on:** PC or Mac
 
@@ -12,7 +12,7 @@
 
 **Spec:** R3, R7, story 34
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 

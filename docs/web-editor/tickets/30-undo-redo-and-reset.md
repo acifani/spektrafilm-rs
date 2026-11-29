@@ -4,7 +4,7 @@
 
 **What to build:** A person can undo, redo, and reset edits with buttons or the usual keyboard shortcuts. The history lasts until the page closes.
 
-**Blocked by:** [16: Decide how to continue after the first browser results](16-milestone-2-decisions.md)
+**Blocked by:** [16: Check the first browser results against the agreed limits](16-check-first-browser-results.md)
 
 **Runs on:** PC or Mac
 
@@ -12,7 +12,7 @@
 
 **Spec:** U2, U3, story 18, story 19
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 

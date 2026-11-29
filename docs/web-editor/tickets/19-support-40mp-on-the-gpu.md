@@ -12,7 +12,7 @@
 
 **Spec:** T5, T2, story 25
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 

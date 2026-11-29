@@ -4,7 +4,7 @@
 
 **What to build:** The f64 CPU engine compiles for the web from shared code and loads all its data from bytes. Missing or damaged data stops the render with a clear error. Native results do not change.
 
-**Blocked by:** [07: Approve and save the engine reference images](07-approve-engine-references.md)
+**Blocked by:** [07: Check and save the engine reference images](07-save-engine-references.md)
 
 **Runs on:** PC or Mac
 
@@ -12,7 +12,7 @@
 
 **Spec:** A7, P5, A3, story 30
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 

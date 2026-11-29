@@ -12,7 +12,7 @@
 
 **Spec:** R4, story 6, story 32
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 

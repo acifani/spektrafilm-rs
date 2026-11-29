@@ -12,11 +12,11 @@
 
 **Spec:** A5, A6, O5, story 32
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 
 - [ ] Each cause from ticket 17 is fixed, and the tests that reproduced it now pass. Comments that describe the old behavior incorrectly are corrected.
 - [ ] Each repeatable effect is compared alone and combined with others, on real GPUs and on photo-sized images. With effects off, A5 is met.
-- [ ] Every remaining difference has a known cause and its own proposed limit. The owner approves the limits with before-and-after images, and the spec records them.
+- [ ] Every remaining difference has a known cause and is within the limit in A5. If it is not, G4 applies.
 - [ ] Rendering time before and after the change is recorded on both test computers.

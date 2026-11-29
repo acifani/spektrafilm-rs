@@ -2,7 +2,7 @@
 
 **Milestone:** 1. Accuracy baseline
 
-**What to build:** One command renders the small engine test cases and compares the results with provisional native f64 output. Ticket 07 makes the approved references.
+**What to build:** One command renders the small engine test cases and compares the results with provisional native f64 output. Ticket 07 makes the final references.
 
 **Blocked by:** [05: Give each TIFF the same color every time](05-fix-tiff-color.md)
 
@@ -12,7 +12,7 @@
 
 **Spec:** A4, story 34
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 

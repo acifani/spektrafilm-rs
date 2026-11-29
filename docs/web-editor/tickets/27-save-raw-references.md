@@ -1,4 +1,4 @@
-# 27: Save approved RAW reference images
+# 27: Save RAW reference images
 
 **Milestone:** 4. RAW
 
@@ -12,11 +12,11 @@
 
 **Spec:** A2, R6, story 32, story 34
 
-**Owner review before merge or completion:** Yes
+**Owner:** Not needed. Add the evidence to the review pack (G1)
 
 ## Acceptance criteria
 
 - [ ] No known RAW failure from ticket 21 is still marked as expected.
 - [ ] Each reference decodes the same way on repeated runs, with one thread and with several, on Linux, macOS, and Windows. Any platform difference is explained, and its limit is documented.
-- [ ] The owner reviews the before-and-after images before the references are saved.
+- [ ] A reviewer who did not make the references checks them against the independent decoder. The review pack includes before-and-after images.
 - [ ] A deliberate demosaicing error makes the check fail.

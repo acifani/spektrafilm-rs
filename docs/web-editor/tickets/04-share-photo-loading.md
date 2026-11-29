@@ -4,7 +4,7 @@
 
 **What to build:** The desktop app, the CLI, and the RAW decode tool load photos through one module that takes file bytes. It returns decoded input, its color space, and its orientation. Apart from error text, people see no difference yet.
 
-**Blocked by:** [01: Connect the Mac and the PC as worker machines](01-connect-worker-machines.md); [03: Check every pull request automatically](03-check-every-pull-request.md)
+**Blocked by:** [01: Set up the Mac and the PC in one session](01-connect-worker-machines.md); [03: Check every pull request automatically](03-check-every-pull-request.md)
 
 **Runs on:** PC or Mac
 
@@ -12,7 +12,7 @@
 
 **Spec:** P6, P2, story 31
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 

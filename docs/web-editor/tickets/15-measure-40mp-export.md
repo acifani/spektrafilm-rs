@@ -6,13 +6,13 @@
 
 **Blocked by:** [09: Run the f64 engine in WebAssembly and report missing data](09-run-f64-engine-on-the-web.md)
 
-**Runs on:** PC and Mac, with the owner
+**Runs on:** PC and Mac
 
 **Areas:** `web-export`
 
 **Spec:** A3, T5, S5, O2
 
-**Owner review before merge or completion:** Only if the result changes the interface, reference images, or color output (G1)
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
 
 ## Acceptance criteria
 
