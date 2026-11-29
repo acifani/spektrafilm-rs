@@ -1,7 +1,7 @@
-/// Color space conversion matrices and utilities.
-///
-/// All matrices are row-major: output[i] = dot(matrix[i], input).
-/// Source: IEC 61966-2-1 (sRGB), ICC profiles, CIE standards.
+//! Color space conversion matrices and utilities.
+//!
+//! All matrices are row-major: output[i] = dot(matrix[i], input).
+//! Source: IEC 61966-2-1 (sRGB), ICC profiles, CIE standards.
 
 /// sRGB → CIE XYZ (D65), assuming linear input.
 /// Matches Python colour-science 4-digit precision for exact parity.

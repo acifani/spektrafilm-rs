@@ -460,8 +460,8 @@ fn load_raw(path: &Path) -> Result<ImageBuf> {
 fn rawler_intermediate_to_image_buf(
     intermediate: rawler::imgop::develop::Intermediate,
 ) -> Result<ImageBuf> {
-    use rayon::prelude::*;
     use rawler::imgop::develop::Intermediate;
+    use rayon::prelude::*;
 
     let floor = |v: f32| spektrafilm_math::precision::from_f32(v.max(0.0));
     match intermediate {
