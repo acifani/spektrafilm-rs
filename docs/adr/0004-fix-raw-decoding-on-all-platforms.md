@@ -9,5 +9,5 @@ The current RAW decoding is wrong for X-Trans sensors and changes highlights and
 
 ## Consequences
 
-- Every reference image change needs before-and-after images and an independent review. The owner reviews these images before release, and work continues in the meantime.
+- Every reference image change needs before-and-after images and a review before release.
 - The film engine target does not change (ADR-0003).
