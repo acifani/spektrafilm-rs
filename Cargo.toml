@@ -5,6 +5,7 @@ members = [
     "crates/spektrafilm-gpu",
     "crates/spektrafilm-math",
     "crates/spektrafilm-model",
+    "crates/spektrafilm-refs",
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
 ]
