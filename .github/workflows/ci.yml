@@ -21,6 +21,8 @@ jobs:
     name: CI result
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      code: ${{ steps.check.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,4 +44,32 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq gfortran libwayland-dev libx11-dev libxkbcommon-dev
+          cargo fmt --all -- --check
           cargo test --locked --workspace
+
+  # Slower checks run after a merge, so they do not hold up pull requests.
+  after-merge:
+    name: ${{ matrix.name }}
+    needs: test
+    if: github.event_name == 'push' && needs.test.outputs.code
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Windows runner's GPU cannot run these two tests.
+          - name: Windows
+            os: windows-latest
+            args: --workspace -- --skip mallett_gpu_resident_matches_cpu --skip hanatos_gpu_vs_cpu
+          - name: macOS
+            os: macos-latest
+            args: --workspace
+          - name: f64
+            os: ubuntu-latest
+            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core --features precision-f64
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - run: cargo test --locked ${{ matrix.args }}
