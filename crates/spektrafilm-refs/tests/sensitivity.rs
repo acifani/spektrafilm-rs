@@ -9,8 +9,8 @@
 //! size, film, print, and film format. Most twins turn every effect off; the
 //! random-effect twin keeps the repeatable settings so only grain and glare
 //! differ. Pixel cases must reach their per-row 8-bit step target (at least one
-//! step, or three for the low-amplitude boost and exposure cases). Statistical
-//! cases must exceed a 1.0 8-bit effect-detection threshold in mean or standard
+//! step, or six for the highlight-boost and +1 EV cases). Statistical cases
+//! must exceed a 1.0 8-bit effect-detection threshold in mean or standard
 //! deviation; quantiles are printed as diagnostics only. The check command uses
 //! separate per-case seed-variation limits.
 
@@ -92,6 +92,8 @@ fn sensitivity_report() {
     let nine_mm_off = render(&case::effects_off_twin(&nine_mm), &data_dir);
     let highlight_boost = case::find_case("highlight_boost_128_4p5").expect("highlight boost case");
     let highlight_boost_off = render(&case::effects_off_twin(&highlight_boost), &data_dir);
+    let exposure = case::find_case("exposure_plus1_gradient").expect("exposure case");
+    let exposure_off = render(&case::effects_off_twin(&exposure), &data_dir);
     let all_effects = case::find_case("all_effects_128_4p5").expect("combined case");
     let all_effects_off = render(&case::effects_off_twin(&all_effects), &data_dir);
     let mut grain_glare_repeatable =
@@ -173,13 +175,13 @@ fn sensitivity_report() {
             "highlight_boost_128_4p5",
             "highlight_boost_128_4p5",
             Twin::Rendered(&highlight_boost_off),
-            3,
+            6,
         ),
         (
             "exposure_plus1_gradient",
             "exposure_plus1_gradient",
-            Twin::Named("gradient"),
-            3,
+            Twin::Rendered(&exposure_off),
+            6,
         ),
         (
             "all_effects_128_4p5",

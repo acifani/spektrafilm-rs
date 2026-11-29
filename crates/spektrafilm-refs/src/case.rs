@@ -37,8 +37,13 @@ pub const STRONG_GLARE_PERCENT: f32 = 0.45;
 pub const STRONG_GLARE_BLUR: f32 = 2.0;
 /// Test-only camera lens blur. At 4.5 mm and 128x128 this is about 3.4 px.
 pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
-/// Test-only highlight boost.
+/// Test-only highlight boost for the combined repeatable-effects case.
 pub const HIGHLIGHT_BOOST_EV: f32 = 2.0;
+/// Standalone highlight-boost case. A 3 EV boost over a wider range (measured
+/// 9 8-bit steps against its effects-off twin) leaves room for a one-step
+/// engine error under A5; the default 0.3 range measured only 3 steps.
+pub const HIGHLIGHT_BOOST_CASE_EV: f32 = 3.0;
+pub const HIGHLIGHT_BOOST_CASE_RANGE: f32 = 1.0;
 
 /// Seed-variation limits in 8-bit units, measured from the fitting seeds
 /// `[1, 4, ..., 28]` and checked against the validation seeds `[31, 34, ..., 58]`
@@ -235,7 +240,8 @@ pub fn all_cases() -> Vec<CaseSpec> {
             CompareMode::Pixel,
             |params| {
                 minox_format(params);
-                params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_EV;
+                params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_CASE_EV;
+                params.film_render.halation.boost_range = HIGHLIGHT_BOOST_CASE_RANGE;
             },
         ),
         make_large_case(
@@ -336,7 +342,14 @@ pub fn all_cases() -> Vec<CaseSpec> {
             PORTRA_ENDURA,
             Pattern::Gradient,
             CompareMode::Pixel,
-            |params| params.camera.exposure_compensation_ev = 1.0,
+            |params| {
+                // Keep this case a real +1 EV exposure. Print exposure
+                // compensation (on by default) normalizes the extra EV away,
+                // which left only a 3-step change. Turning it off keeps the
+                // +1 EV and measures 52 steps against its twin.
+                params.camera.exposure_compensation_ev = 1.0;
+                params.enlarger.print_exposure_compensation = false;
+            },
         ),
         make_large_case(
             "all_effects_128_4p5",
@@ -787,10 +800,23 @@ mod tests {
         assert_eq!(case.pattern, Pattern::BrightPatches);
         assert_eq!(
             case.params.film_render.halation.boost_ev,
-            HIGHLIGHT_BOOST_EV
+            HIGHLIGHT_BOOST_CASE_EV
+        );
+        assert_eq!(
+            case.params.film_render.halation.boost_range,
+            HIGHLIGHT_BOOST_CASE_RANGE
         );
         assert!(!case.params.film_render.halation.active);
         assert_eq!(case.params.camera.lens_blur_um, 0.0);
+    }
+
+    #[test]
+    fn exposure_case_keeps_one_ev_and_skips_print_normalization() {
+        let case = find_case("exposure_plus1_gradient").expect("exposure case");
+        assert_eq!(case.params.camera.exposure_compensation_ev, 1.0);
+        assert!(!case.params.enlarger.print_exposure_compensation);
+        assert!(case.params.enlarger.normalize_print_exposure);
+        assert!(!case.params.camera.auto_exposure);
     }
 
     #[test]
