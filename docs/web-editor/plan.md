@@ -25,7 +25,8 @@ Every agent has its own board profile and keeps it on one computer. Set `BOARD_U
 
 | When | What the owner does | What waits |
 | --- | --- | --- |
-| Setup session (ticket 01) | Helps set up both computers and changes the settings on the coordinator's list | Tickets that need those computers |
+| Setup session, PC part (ticket 01) | Helps set up the PC and changes the settings on the coordinator's list | Ticket 02 and all coding tickets |
+| Setup session, Mac part (ticket 41) | Helps set up the Mac when it is available | Tickets 14, 15, 17, and 23, and the tickets that depend on them |
 | Review 1 (after ticket 16) | Can look at the first working version and test results | Nothing |
 | Review 2 (after ticket 28) | Can look at the RAW results, the preview colors so far, and the working browser version | Nothing |
 | Final review (ticket 40) | Tries the editor, reviews what is left, chooses a host, and decides on release | Release only |
@@ -37,8 +38,8 @@ The coordinator prepares one short review pack for each review. It has images, s
 The coordinator does these steps:
 
 1. Choose a ticket whose blockers are all complete and merged. Each listed area must be free of other active work. Done when the board and the open pull requests confirm both conditions.
-2. Assign the board task to one profile on a computer that matches **Runs on**: `board tasks assign <id> <profile> --as coordinator`. Done when `board read <id>` shows that profile.
-3. For tickets 01 and 40, agree on a time with the owner first. No other ticket needs the owner to be present.
+2. Do all coding on the PC. Assign a ticket that runs on "PC or Mac" to a PC profile. Use the Mac only for tests and checks. Assign the board task to one profile on a computer that matches **Runs on**: `board tasks assign <id> <profile> --as coordinator`. Done when `board read <id>` shows that profile.
+3. For tickets 01, 40, and 41, agree on a time with the owner first. No other ticket needs the owner to be present.
 
 ## Work on a ticket
 

@@ -4,7 +4,7 @@
 
 **What to build:** The project knows whether the real page works in every supported browser, how long the first preview takes, and whether egui is good enough to keep.
 
-**Blocked by:** [13: Open a photo and see its film preview in the browser](13-show-a-photo-in-the-browser.md)
+**Blocked by:** [13: Open a photo and see its film preview in the browser](13-show-a-photo-in-the-browser.md); [41: Set up the Mac for browser tests](41-set-up-the-mac.md)
 
 **Runs on:** PC and Mac
 

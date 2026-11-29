@@ -4,7 +4,7 @@
 
 **What to build:** The board can be recovered if its server fails or its data is deleted.
 
-**Blocked by:** [01: Set up the Mac and the PC in one session](01-connect-worker-machines.md)
+**Blocked by:** [01: Set up the PC](01-connect-worker-machines.md)
 
 **Runs on:** Coordinator server
 
