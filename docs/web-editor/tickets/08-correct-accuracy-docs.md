@@ -1,0 +1,21 @@
+# 08: Correct the accuracy and speed documentation
+
+**Milestone:** 1. Accuracy baseline
+
+**What to build:** A reader can trust the accuracy, speed, build, and file-layout information in the documentation.
+
+**Blocked by:** [07: Check and save the engine reference images](07-save-engine-references.md)
+
+**Runs on:** Coordinator server
+
+**Areas:** `readme`
+
+**Spec:** Team setup and documentation only
+
+**Owner:** Not needed. If G1 applies, add the evidence to the review pack
+
+## Acceptance criteria
+
+- [ ] Every conflict in F16 is resolved. Each accuracy or speed claim names its evidence, or it is removed.
+- [ ] The documentation says which checks do not cover RAW decoding (F15).
+- [ ] The file paths, commands, and Rust version in the README match the repository.
