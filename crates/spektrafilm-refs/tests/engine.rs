@@ -83,7 +83,7 @@ fn render_passes_then_one_channel_change_fails_the_check() {
         "--case",
         "bw_flat",
         "--case",
-        "grain_flat",
+        "grain_flat_128_4p5",
     ]);
     assert!(
         render.status.success(),
@@ -117,7 +117,7 @@ fn render_passes_then_one_channel_change_fails_the_check() {
         "--case",
         "bw_flat",
         "--case",
-        "grain_flat",
+        "grain_flat_128_4p5",
     ]);
     let check_stdout = stdout(&check);
     assert!(
@@ -127,7 +127,7 @@ fn render_passes_then_one_channel_change_fails_the_check() {
     );
     assert!(check_stdout.contains("flat_018: PASS"));
     assert!(check_stdout.contains("bw_flat: PASS"));
-    assert!(check_stdout.contains("grain_flat: PASS"));
+    assert!(check_stdout.contains("grain_flat_128_4p5: PASS"));
     assert!(check_stdout.contains("summary: 3 passed, 0 failed"));
 
     let flat_case = manifest.case("flat_018").expect("flat case");
@@ -149,7 +149,7 @@ fn render_passes_then_one_channel_change_fails_the_check() {
         "--case",
         "bw_flat",
         "--case",
-        "grain_flat",
+        "grain_flat_128_4p5",
     ]);
     let failing_stdout = stdout(&failing);
     assert_eq!(
@@ -164,7 +164,7 @@ fn render_passes_then_one_channel_change_fails_the_check() {
     assert!(failing_stdout.contains("exceeds allowed 0"));
     assert!(failing_stdout.contains("reference hash mismatch"));
     assert!(failing_stdout.contains("bw_flat: PASS"));
-    assert!(failing_stdout.contains("grain_flat: PASS"));
+    assert!(failing_stdout.contains("grain_flat_128_4p5: PASS"));
     assert!(failing_stdout.contains("summary: 2 passed, 1 failed"));
 }
 

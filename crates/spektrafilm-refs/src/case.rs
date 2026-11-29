@@ -1,9 +1,13 @@
 //! The small engine cases rendered for reference images.
 //!
 //! Every case builds decoded linear sRGB input in memory. No file, decoder, or
-//! RAW reader is involved. Cases cover colour and black-and-white stock, print
-//! and film-scan paths, each repeatable effect, a hard edge, film format, and
-//! grain as a statistical case.
+//! RAW reader is involved. Basic color and black-and-white cases stay at 16x16.
+//! Spatial effects use 128x128 input at a 4.5 mm film format (Minox), so one
+//! pixel is about 35 um and the um-scale kernels span several pixels.
+//!
+//! Effect cases have a twin with the same input, size, film format, and all
+//! effects off. The sensitivity test in `tests/sensitivity.rs` renders those
+//! twins and proves that each effect is measurable.
 
 use anyhow::{Result, bail};
 use spektrafilm_core::params::RuntimeParams;
@@ -14,6 +18,21 @@ use crate::compare::CompareMode;
 
 pub const WIDTH: u32 = 16;
 pub const HEIGHT: u32 = 16;
+
+/// Spatial-effect cases use a larger input so um-scale kernels are visible.
+pub const LARGE_WIDTH: u32 = 128;
+pub const LARGE_HEIGHT: u32 = 128;
+
+/// Minox film format. At 128x128, one pixel is about 35 um.
+pub const MINOX_FORMAT_MM: f32 = 4.5;
+/// A second small format for the film-format sensitivity pair.
+pub const NINE_MM_FORMAT_MM: f32 = 9.0;
+
+/// Test-only grain setting: fewer, larger grains so the effect is measurable.
+pub const STRONG_GRAIN_AREA_UM2: f64 = 20.0;
+/// Test-only glare settings: stronger and wider than the engine default.
+pub const STRONG_GLARE_PERCENT: f32 = 0.20;
+pub const STRONG_GLARE_BLUR: f32 = 2.0;
 
 pub const GOLD_200: &str = "kodak_gold_200";
 pub const PORTRA_ENDURA: &str = "kodak_portra_endura";
@@ -109,29 +128,65 @@ pub fn all_cases() -> Vec<CaseSpec> {
             CompareMode::Pixel,
             |_| {},
         ),
-        make_case(
-            "halation_hard_edge",
+        make_large_case(
+            "hard_edge_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Pixel,
-            |params| params.film_render.halation.active = true,
+            minox_format,
         ),
-        make_case(
-            "dir_couplers_hard_edge",
+        make_large_case(
+            "flat_128_4p5",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::Flat(0.18),
+            CompareMode::Pixel,
+            minox_format,
+        ),
+        make_large_case(
+            "halation_4p5_128",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Pixel,
-            |params| params.film_render.dir_couplers.active = true,
+            |params| {
+                minox_format(params);
+                params.film_render.halation.active = true;
+            },
         ),
-        make_case(
-            "print_glare_hard_edge",
+        make_large_case(
+            "halation_9p0_128",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                params.camera.film_format_mm = NINE_MM_FORMAT_MM;
+                params.film_render.halation.active = true;
+            },
+        ),
+        make_large_case(
+            "dir_couplers_128_4p5",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                minox_format(params);
+                params.film_render.dir_couplers.active = true;
+            },
+        ),
+        make_large_case(
+            "print_glare_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Statistical,
-            |params| params.print_render.glare.active = true,
+            |params| {
+                minox_format(params);
+                strong_print_glare(params);
+            },
         ),
         make_case(
             "scanner_blur_hard_edge",
@@ -144,13 +199,16 @@ pub fn all_cases() -> Vec<CaseSpec> {
                 params.scanner.unsharp_mask = [0.7, 0.7];
             },
         ),
-        make_case(
-            "enlarger_diffusion_hard_edge",
+        make_large_case(
+            "enlarger_diffusion_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Pixel,
-            |params| params.enlarger.diffusion_filter.active = true,
+            |params| {
+                minox_format(params);
+                params.enlarger.diffusion_filter.active = true;
+            },
         ),
         make_case(
             "exposure_plus1_flat",
@@ -160,40 +218,39 @@ pub fn all_cases() -> Vec<CaseSpec> {
             CompareMode::Pixel,
             |params| params.camera.exposure_compensation_ev = 1.0,
         ),
-        make_case(
-            "format_6x7_hard_edge",
+        make_large_case(
+            "all_effects_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Pixel,
-            |params| params.camera.film_format_mm = 70.0,
+            |params| {
+                minox_format(params);
+                all_repeatable_effects(params);
+            },
         ),
-        make_case(
-            "all_effects_hard_edge",
-            GOLD_200,
-            PORTRA_ENDURA,
-            Pattern::HardEdge,
-            CompareMode::Pixel,
-            all_repeatable_effects,
-        ),
-        make_case(
-            "grain_flat",
+        make_large_case(
+            "grain_flat_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::Flat(0.18),
             CompareMode::Statistical,
-            |params| params.film_render.grain.active = true,
+            |params| {
+                minox_format(params);
+                strong_grain(params);
+            },
         ),
-        make_case(
-            "grain_all_effects_hard_edge",
+        make_large_case(
+            "grain_glare_all_effects_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
             Pattern::HardEdge,
             CompareMode::Statistical,
             |params| {
+                minox_format(params);
                 all_repeatable_effects(params);
-                params.film_render.grain.active = true;
-                params.print_render.glare.active = true;
+                strong_grain(params);
+                strong_print_glare(params);
             },
         ),
     ]
@@ -230,6 +287,16 @@ pub fn select_cases(names: &[String]) -> Result<Vec<CaseSpec>> {
 
 pub fn find_case(name: &str) -> Option<CaseSpec> {
     all_cases().into_iter().find(|case| case.name == name)
+}
+
+/// Clone a case with every effect switched off. The input, size, film, print,
+/// and film format stay the same, so it is the sensitivity twin for one effect.
+pub fn effects_off_twin(case: &CaseSpec) -> CaseSpec {
+    let mut twin = case.clone();
+    twin.name = "effects_off_twin";
+    effects_off(&mut twin.params);
+    twin.params.camera.exposure_compensation_ev = 0.0;
+    twin
 }
 
 /// Build the decoded linear-sRGB input for a case.
@@ -282,13 +349,47 @@ fn make_case(
     mode: CompareMode,
     configure: fn(&mut RuntimeParams),
 ) -> CaseSpec {
+    make_case_sized(name, WIDTH, HEIGHT, film, print, pattern, mode, configure)
+}
+
+fn make_large_case(
+    name: &'static str,
+    film: &'static str,
+    print: &'static str,
+    pattern: Pattern,
+    mode: CompareMode,
+    configure: fn(&mut RuntimeParams),
+) -> CaseSpec {
+    make_case_sized(
+        name,
+        LARGE_WIDTH,
+        LARGE_HEIGHT,
+        film,
+        print,
+        pattern,
+        mode,
+        configure,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_case_sized(
+    name: &'static str,
+    width: u32,
+    height: u32,
+    film: &'static str,
+    print: &'static str,
+    pattern: Pattern,
+    mode: CompareMode,
+    configure: fn(&mut RuntimeParams),
+) -> CaseSpec {
     let mut params = base_params();
     configure(&mut params);
     let scan_film = params.io.scan_film;
     CaseSpec {
         name,
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         film,
         print,
         scan_film,
@@ -314,6 +415,10 @@ pub fn base_params() -> RuntimeParams {
     params
 }
 
+fn minox_format(params: &mut RuntimeParams) {
+    params.camera.film_format_mm = MINOX_FORMAT_MM;
+}
+
 fn effects_off(params: &mut RuntimeParams) {
     params.film_render.grain.active = false;
     params.film_render.halation.active = false;
@@ -334,7 +439,17 @@ fn all_repeatable_effects(params: &mut RuntimeParams) {
     params.scanner.lens_blur = 1.0;
     params.scanner.unsharp_mask = [0.7, 0.7];
     params.camera.exposure_compensation_ev = 1.0;
-    params.camera.film_format_mm = 70.0;
+}
+
+fn strong_grain(params: &mut RuntimeParams) {
+    params.film_render.grain.active = true;
+    params.film_render.grain.agx_particle_area_um2 = STRONG_GRAIN_AREA_UM2;
+}
+
+fn strong_print_glare(params: &mut RuntimeParams) {
+    params.print_render.glare.active = true;
+    params.print_render.glare.percent = STRONG_GLARE_PERCENT;
+    params.print_render.glare.blur = STRONG_GLARE_BLUR;
 }
 
 #[cfg(test)]
@@ -344,7 +459,7 @@ mod tests {
     #[test]
     fn cases_have_unique_names_and_expected_coverage() {
         let cases = all_cases();
-        assert_eq!(cases.len(), 17);
+        assert_eq!(cases.len(), 19);
         let mut names: Vec<&str> = cases.iter().map(|case| case.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -380,6 +495,7 @@ mod tests {
         assert_eq!(params.scanner.unsharp_mask, [0.0, 0.0]);
         assert!(!params.camera.auto_exposure);
         assert_eq!(params.camera.exposure_compensation_ev, 0.0);
+        assert_eq!(params.camera.film_format_mm, 35.0);
         assert_eq!(params.io.input_color_space, "sRGB");
         assert!(!params.io.input_cctf_decoding);
         assert_eq!(params.io.upscale_factor, 1.0);
@@ -397,16 +513,16 @@ mod tests {
         assert_eq!(
             statistical,
             vec![
-                "print_glare_hard_edge",
-                "grain_flat",
-                "grain_all_effects_hard_edge"
+                "print_glare_128_4p5",
+                "grain_flat_128_4p5",
+                "grain_glare_all_effects_128_4p5"
             ]
         );
     }
 
     #[test]
     fn repeatable_combined_case_excludes_random_effects() {
-        let case = find_case("all_effects_hard_edge").expect("combined case");
+        let case = find_case("all_effects_128_4p5").expect("combined case");
         let params = &case.params;
         assert!(params.film_render.halation.active);
         assert!(params.film_render.dir_couplers.active);
@@ -414,21 +530,61 @@ mod tests {
         assert_eq!(params.scanner.lens_blur, 1.0);
         assert_eq!(params.scanner.unsharp_mask, [0.7, 0.7]);
         assert_eq!(params.camera.exposure_compensation_ev, 1.0);
-        assert_eq!(params.camera.film_format_mm, 70.0);
+        assert_eq!(params.camera.film_format_mm, MINOX_FORMAT_MM);
         assert!(!params.film_render.grain.active);
         assert!(!params.film_render.glare.active);
         assert!(!params.print_render.glare.active);
     }
 
     #[test]
+    fn spatial_effect_cases_use_the_large_input_and_minox_format() {
+        for name in [
+            "hard_edge_128_4p5",
+            "flat_128_4p5",
+            "halation_4p5_128",
+            "dir_couplers_128_4p5",
+            "print_glare_128_4p5",
+            "enlarger_diffusion_128_4p5",
+            "all_effects_128_4p5",
+            "grain_flat_128_4p5",
+            "grain_glare_all_effects_128_4p5",
+        ] {
+            let case = find_case(name).expect("case");
+            assert_eq!(case.width, LARGE_WIDTH, "{name}");
+            assert_eq!(case.height, LARGE_HEIGHT, "{name}");
+            assert_eq!(case.params.camera.film_format_mm, MINOX_FORMAT_MM, "{name}");
+        }
+        let nine = find_case("halation_9p0_128").expect("9 mm case");
+        assert_eq!(nine.width, LARGE_WIDTH);
+        assert_eq!(nine.params.camera.film_format_mm, NINE_MM_FORMAT_MM);
+    }
+
+    #[test]
+    fn strong_test_effects_are_recorded() {
+        let grain = find_case("grain_flat_128_4p5").expect("grain case");
+        assert!(grain.params.film_render.grain.active);
+        assert_eq!(
+            grain.params.film_render.grain.agx_particle_area_um2,
+            STRONG_GRAIN_AREA_UM2
+        );
+        let glare = find_case("print_glare_128_4p5").expect("glare case");
+        assert!(glare.params.print_render.glare.active);
+        assert_eq!(
+            glare.params.print_render.glare.percent,
+            STRONG_GLARE_PERCENT
+        );
+        assert_eq!(glare.params.print_render.glare.blur, STRONG_GLARE_BLUR);
+    }
+
+    #[test]
     fn inputs_are_built_without_a_decoder() {
-        let case = find_case("hard_edge").expect("hard edge case");
+        let case = find_case("hard_edge_128_4p5").expect("hard edge case");
         let image = input_image(&case);
-        assert_eq!(image.width, WIDTH);
-        assert_eq!(image.height, HEIGHT);
-        assert_eq!(image.data.len(), (WIDTH * HEIGHT * 3) as usize);
+        assert_eq!(image.width, LARGE_WIDTH);
+        assert_eq!(image.height, LARGE_HEIGHT);
+        assert_eq!(image.data.len(), (LARGE_WIDTH * LARGE_HEIGHT * 3) as usize);
         assert!(image.data.iter().all(|value| value.is_finite()));
-        assert_ne!(image.get(0, 0), image.get(WIDTH - 1, 0));
+        assert_ne!(image.get(0, 0), image.get(LARGE_WIDTH - 1, 0));
     }
 
     #[test]
