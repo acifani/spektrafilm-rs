@@ -52,8 +52,10 @@ jobs:
         with:
           path: ~/.cargo/registry
           key: sources-lint-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
-      # Clippy style rules are off because most of their warnings are about
-      # the engine's numeric constants, and editing those could change output.
+      # Clippy's default groups are off, except correctness and suspicious.
+      # This includes style, complexity and perf. In the first crate, most of
+      # the warnings were about the engine's numeric constants, and editing
+      # those could change output.
       # The last three flags allow kinds of compiler warning that the code
       # already had when this check was added. Remove each flag once its
       # warnings are fixed.
@@ -96,15 +98,17 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --locked --workspace
       # These two GPU tests need 1024 invocations per workgroup, but the GPU on
-      # GitHub's Windows runner allows only 768. They still run on macOS. Ticket
-      # 11 adds a device limit check, and its pull request can then remove
-      # these skips.
+      # GitHub's Windows runner allows only 768. The other jobs still include
+      # them, but they can pass without using a GPU, so a pass there is not GPU
+      # evidence. Ticket 11 adds a device limit check, and its pull request can
+      # then remove these skips. --exact keeps them from matching other tests.
       - name: Test (Windows)
         if: runner.os == 'Windows'
         run: >
           cargo test --locked --workspace --
-          --skip mallett_gpu_resident_matches_cpu
-          --skip hanatos_gpu_vs_cpu
+          --exact
+          --skip mallett::parity_tests::mallett_gpu_resident_matches_cpu
+          --skip stages::debug_compare::tests::hanatos_gpu_vs_cpu
 
   f64:
     name: Build and test f64
