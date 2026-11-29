@@ -273,6 +273,7 @@ fn glare_spread_of_0_049_passes_and_0_051_fails() {
     let case = case::find_case("print_glare_128_4p5").expect("glare case");
     let reference = render(&case, 1);
     let case_limits = limits(&case);
+    assert_eq!(case_limits.mean, 0.5);
     assert_eq!(case_limits.std, 0.05);
 
     let below = with_std_delta(&case, &reference, 0.049);
