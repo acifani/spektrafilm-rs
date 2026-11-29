@@ -10,7 +10,7 @@
 
 **Areas:** `ops-workers`
 
-**Spec:** T3
+**Spec:** T1, T3
 
 **Owner:** Needed for the PC part of the setup session
 
