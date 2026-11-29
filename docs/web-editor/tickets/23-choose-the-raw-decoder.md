@@ -4,7 +4,7 @@
 
 **What to build:** The project chooses one decoder for the desktop and the web, using the rule in R4 and real browser results. The code in this ticket is a spike.
 
-**Blocked by:** [22: Compare X-T5 decoders on the desktop](22-compare-raw-decoders.md)
+**Blocked by:** [22: Compare X-T5 decoders on the desktop](22-compare-raw-decoders.md); [41: Set up the Mac for browser tests](41-set-up-the-mac.md)
 
 **Runs on:** PC and Mac
 

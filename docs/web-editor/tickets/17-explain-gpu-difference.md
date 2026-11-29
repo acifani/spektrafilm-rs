@@ -4,7 +4,7 @@
 
 **What to build:** The project knows what causes the difference in F4, and whether it appears on real GPUs and in photo-sized images. This ticket investigates the cause and does not change rendering.
 
-**Blocked by:** [09: Run the f64 engine in WebAssembly and report missing data](09-run-f64-engine-on-the-web.md)
+**Blocked by:** [09: Run the f64 engine in WebAssembly and report missing data](09-run-f64-engine-on-the-web.md); [41: Set up the Mac for browser tests](41-set-up-the-mac.md)
 
 **Runs on:** PC, then Mac to confirm
 
