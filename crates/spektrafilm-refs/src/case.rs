@@ -31,8 +31,12 @@ pub const NINE_MM_FORMAT_MM: f32 = 9.0;
 /// Test-only grain setting: fewer, larger grains so the effect is measurable.
 pub const STRONG_GRAIN_AREA_UM2: f64 = 20.0;
 /// Test-only glare settings: stronger and wider than the engine default.
-pub const STRONG_GLARE_PERCENT: f32 = 0.20;
+pub const STRONG_GLARE_PERCENT: f32 = 0.45;
 pub const STRONG_GLARE_BLUR: f32 = 2.0;
+/// Test-only camera lens blur. At 4.5 mm and 128x128 this is about 3.4 px.
+pub const CAMERA_LENS_BLUR_UM: f32 = 120.0;
+/// Test-only highlight boost.
+pub const HIGHLIGHT_BOOST_EV: f32 = 1.0;
 
 pub const GOLD_200: &str = "kodak_gold_200";
 pub const PORTRA_ENDURA: &str = "kodak_portra_endura";
@@ -40,13 +44,15 @@ pub const DOUBLE_X: &str = "kodak_doublex";
 pub const KODAK_2302: &str = "kodak_2302";
 
 /// Input pattern built in code.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pattern {
     Flat(f64),
     Gradient,
     HardEdge,
     HighlightPatches,
     SaturatedPatches,
+    BrightPatches,
+    EdgeHighlights,
 }
 
 /// One engine case and the settings that define it.
@@ -167,6 +173,17 @@ pub fn all_cases() -> Vec<CaseSpec> {
             },
         ),
         make_large_case(
+            "highlight_boost_128_4p5",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::BrightPatches,
+            CompareMode::Pixel,
+            |params| {
+                minox_format(params);
+                params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_EV;
+            },
+        ),
+        make_large_case(
             "dir_couplers_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
@@ -181,7 +198,7 @@ pub fn all_cases() -> Vec<CaseSpec> {
             "print_glare_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
-            Pattern::HardEdge,
+            Pattern::Flat(0.18),
             CompareMode::Statistical,
             |params| {
                 minox_format(params);
@@ -243,6 +260,17 @@ pub fn all_cases() -> Vec<CaseSpec> {
                 params.camera.diffusion_filter.active = true;
             },
         ),
+        make_large_case(
+            "camera_lens_blur_128_4p5",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |params| {
+                minox_format(params);
+                params.camera.lens_blur_um = CAMERA_LENS_BLUR_UM;
+            },
+        ),
         make_case(
             "exposure_plus1_flat",
             GOLD_200,
@@ -255,7 +283,7 @@ pub fn all_cases() -> Vec<CaseSpec> {
             "all_effects_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
-            Pattern::HardEdge,
+            Pattern::EdgeHighlights,
             CompareMode::Pixel,
             |params| {
                 minox_format(params);
@@ -277,7 +305,7 @@ pub fn all_cases() -> Vec<CaseSpec> {
             "grain_glare_all_effects_128_4p5",
             GOLD_200,
             PORTRA_ENDURA,
-            Pattern::HardEdge,
+            Pattern::Flat(0.18),
             CompareMode::Statistical,
             |params| {
                 minox_format(params);
@@ -367,6 +395,24 @@ pub fn input_image(case: &CaseSpec) -> ImageBuf {
                     (true, false) => [0.0, 0.0, 1.0],
                     (false, false) => [1.0, 1.0, 0.0],
                 },
+                Pattern::BrightPatches => {
+                    let value = match (x < width / 2, y < height / 2) {
+                        (true, true) => 0.18,
+                        (false, true) => 1.0,
+                        (true, false) => 2.0,
+                        (false, false) => 4.0,
+                    };
+                    [value, value, value]
+                }
+                Pattern::EdgeHighlights => {
+                    if x < width / 2 {
+                        [0.05, 0.05, 0.05]
+                    } else if y >= height * 3 / 8 && y < height * 5 / 8 {
+                        [2.0, 2.0, 2.0]
+                    } else {
+                        [0.9, 0.9, 0.9]
+                    }
+                }
             };
             data.extend(rgb.into_iter().map(from_f64));
         }
@@ -461,15 +507,18 @@ fn effects_off(params: &mut RuntimeParams) {
     params.print_render.glare.active = false;
     params.camera.diffusion_filter.active = false;
     params.enlarger.diffusion_filter.active = false;
+    params.camera.lens_blur_um = 0.0;
     params.scanner.lens_blur = 0.0;
     params.scanner.unsharp_mask = [0.0, 0.0];
 }
 
 fn all_repeatable_effects(params: &mut RuntimeParams) {
     params.film_render.halation.active = true;
+    params.film_render.halation.boost_ev = HIGHLIGHT_BOOST_EV;
     params.film_render.dir_couplers.active = true;
     params.camera.diffusion_filter.active = true;
     params.enlarger.diffusion_filter.active = true;
+    params.camera.lens_blur_um = CAMERA_LENS_BLUR_UM;
     params.scanner.lens_blur = 1.0;
     params.scanner.unsharp_mask = [0.7, 0.7];
     params.camera.exposure_compensation_ev = 1.0;
@@ -493,7 +542,7 @@ mod tests {
     #[test]
     fn cases_have_unique_names_and_expected_coverage() {
         let cases = all_cases();
-        assert_eq!(cases.len(), 22);
+        assert_eq!(cases.len(), 24);
         let mut names: Vec<&str> = cases.iter().map(|case| case.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -532,6 +581,7 @@ mod tests {
         assert!(!params.enlarger.diffusion_filter.active);
         assert_eq!(params.scanner.lens_blur, 0.0);
         assert_eq!(params.scanner.unsharp_mask, [0.0, 0.0]);
+        assert_eq!(params.camera.lens_blur_um, 0.0);
         assert!(!params.camera.auto_exposure);
         assert_eq!(params.camera.exposure_compensation_ev, 0.0);
         assert_eq!(params.camera.film_format_mm, 35.0);
@@ -564,9 +614,11 @@ mod tests {
         let case = find_case("all_effects_128_4p5").expect("combined case");
         let params = &case.params;
         assert!(params.film_render.halation.active);
+        assert_eq!(params.film_render.halation.boost_ev, HIGHLIGHT_BOOST_EV);
         assert!(params.film_render.dir_couplers.active);
         assert!(params.camera.diffusion_filter.active);
         assert!(params.enlarger.diffusion_filter.active);
+        assert_eq!(params.camera.lens_blur_um, CAMERA_LENS_BLUR_UM);
         assert_eq!(params.scanner.lens_blur, 1.0);
         assert_eq!(params.scanner.unsharp_mask, [0.7, 0.7]);
         assert_eq!(params.camera.exposure_compensation_ev, 1.0);
@@ -574,6 +626,20 @@ mod tests {
         assert!(!params.film_render.grain.active);
         assert!(!params.film_render.glare.active);
         assert!(!params.print_render.glare.active);
+    }
+
+    #[test]
+    fn combined_case_uses_edge_highlights() {
+        let case = find_case("all_effects_128_4p5").expect("combined case");
+        assert_eq!(case.pattern, Pattern::EdgeHighlights);
+    }
+
+    #[test]
+    fn statistical_cases_use_flat_inputs() {
+        for name in ["print_glare_128_4p5", "grain_glare_all_effects_128_4p5"] {
+            let case = find_case(name).expect("statistical case");
+            assert_eq!(case.pattern, Pattern::Flat(0.18), "{name}");
+        }
     }
 
     #[test]
@@ -586,6 +652,8 @@ mod tests {
             "print_glare_128_4p5",
             "enlarger_diffusion_128_4p5",
             "camera_diffusion_128_4p5",
+            "camera_lens_blur_128_4p5",
+            "highlight_boost_128_4p5",
             "all_effects_128_4p5",
             "grain_flat_128_4p5",
             "grain_glare_all_effects_128_4p5",
@@ -620,6 +688,27 @@ mod tests {
         let case = find_case("camera_diffusion_128_4p5").expect("camera diffusion case");
         assert!(case.params.camera.diffusion_filter.active);
         assert!(!case.params.enlarger.diffusion_filter.active);
+    }
+
+    #[test]
+    fn camera_lens_blur_case_enables_only_camera_blur() {
+        let case = find_case("camera_lens_blur_128_4p5").expect("camera lens blur case");
+        assert_eq!(case.params.camera.lens_blur_um, CAMERA_LENS_BLUR_UM);
+        assert_eq!(case.params.scanner.lens_blur, 0.0);
+        assert_eq!(case.params.scanner.unsharp_mask, [0.0, 0.0]);
+        assert!(!case.params.camera.diffusion_filter.active);
+    }
+
+    #[test]
+    fn highlight_boost_case_uses_bright_input_without_halation() {
+        let case = find_case("highlight_boost_128_4p5").expect("highlight boost case");
+        assert_eq!(case.pattern, Pattern::BrightPatches);
+        assert_eq!(
+            case.params.film_render.halation.boost_ev,
+            HIGHLIGHT_BOOST_EV
+        );
+        assert!(!case.params.film_render.halation.active);
+        assert_eq!(case.params.camera.lens_blur_um, 0.0);
     }
 
     #[test]

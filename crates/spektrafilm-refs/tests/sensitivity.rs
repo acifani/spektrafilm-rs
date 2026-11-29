@@ -73,6 +73,8 @@ fn sensitivity_report() {
         "scanner_blur_hard_edge",
         "enlarger_diffusion_128_4p5",
         "camera_diffusion_128_4p5",
+        "camera_lens_blur_128_4p5",
+        "highlight_boost_128_4p5",
         "all_effects_128_4p5",
         "grain_flat_128_4p5",
         "grain_glare_all_effects_128_4p5",
@@ -83,6 +85,17 @@ fn sensitivity_report() {
 
     let nine_mm = case::find_case("halation_9p0_128").expect("9 mm halation case");
     let nine_mm_off = render(&case::effects_off_twin(&nine_mm), &data_dir);
+    let highlight_boost = case::find_case("highlight_boost_128_4p5").expect("highlight boost case");
+    let highlight_boost_off = render(&case::effects_off_twin(&highlight_boost), &data_dir);
+    let all_effects = case::find_case("all_effects_128_4p5").expect("combined case");
+    let all_effects_off = render(&case::effects_off_twin(&all_effects), &data_dir);
+    let mut grain_glare_repeatable =
+        case::find_case("grain_glare_all_effects_128_4p5").expect("grain/glare case");
+    grain_glare_repeatable.name = "grain_glare_repeatable_twin";
+    grain_glare_repeatable.params.film_render.grain.active = false;
+    grain_glare_repeatable.params.film_render.glare.active = false;
+    grain_glare_repeatable.params.print_render.glare.active = false;
+    let grain_glare_repeatable = render(&grain_glare_repeatable, &data_dir);
 
     let pairs: Vec<(&str, &str, Twin)> = vec![
         (
@@ -108,7 +121,7 @@ fn sensitivity_report() {
         (
             "print_glare_128_4p5",
             "print_glare_128_4p5",
-            Twin::Named("hard_edge_128_4p5"),
+            Twin::Named("flat_128_4p5"),
         ),
         (
             "scanner_lens_blur_hard_edge",
@@ -134,6 +147,16 @@ fn sensitivity_report() {
             "camera_diffusion_128_4p5",
             "camera_diffusion_128_4p5",
             Twin::Named("hard_edge_128_4p5"),
+        ),
+        (
+            "camera_lens_blur_128_4p5",
+            "camera_lens_blur_128_4p5",
+            Twin::Named("hard_edge_128_4p5"),
+        ),
+        (
+            "highlight_boost_128_4p5",
+            "highlight_boost_128_4p5",
+            Twin::Rendered(&highlight_boost_off),
         ),
         (
             "exposure_plus1_flat",
@@ -143,7 +166,7 @@ fn sensitivity_report() {
         (
             "all_effects_128_4p5",
             "all_effects_128_4p5",
-            Twin::Named("hard_edge_128_4p5"),
+            Twin::Rendered(&all_effects_off),
         ),
         (
             "grain_flat_128_4p5",
@@ -153,7 +176,7 @@ fn sensitivity_report() {
         (
             "grain_glare_all_effects_128_4p5",
             "grain_glare_all_effects_128_4p5",
-            Twin::Named("all_effects_128_4p5"),
+            Twin::Rendered(&grain_glare_repeatable),
         ),
     ];
 
@@ -173,9 +196,9 @@ fn sensitivity_report() {
                     .film_format_mm,
             ),
             Twin::Rendered(value) => (
-                "effects_off_twin",
+                "generated_twin",
                 *value,
-                nine_mm.params.camera.film_format_mm,
+                effect_case.params.camera.film_format_mm,
             ),
         };
         assert_eq!(effect.width, twin_rendered.width, "{label}");

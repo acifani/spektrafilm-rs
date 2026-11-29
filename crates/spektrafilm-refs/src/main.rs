@@ -63,7 +63,7 @@ struct CheckArgs {
     /// Largest allowed 8-bit step in pixel comparisons.
     #[arg(long, default_value_t = 0)]
     max_8bit_step: u8,
-    /// Largest allowed statistic delta in 8-bit units.
+    /// Largest allowed mean or standard-deviation delta in 8-bit units.
     #[arg(long, default_value_t = 1.0)]
     stat_tolerance: f64,
 }
@@ -208,7 +208,7 @@ fn check(args: CheckArgs) -> Result<ExitCode> {
     }
 
     println!(
-        "summary: {passed} passed, {failed} failed (max 8-bit step {}, stat tolerance {})",
+        "summary: {passed} passed, {failed} failed (max 8-bit step {}, mean/std tolerance {})",
         args.max_8bit_step, args.stat_tolerance
     );
 
@@ -388,7 +388,7 @@ fn print_statistical_line(
         .map(|worst| format!("channel {} {}", worst.channel, worst.metric.as_str()))
         .unwrap_or_else(|| "none".to_string());
     println!(
-        "{name}: {} statistical ref_mean={} cand_mean={} ref_std={} cand_std={} ref_p01={} cand_p01={} ref_p50={} cand_p50={} ref_p99={} cand_p99={} max_delta={:.6} worst={}{}",
+        "{name}: {} statistical ref_mean={} cand_mean={} ref_std={} cand_std={} ref_p01={} cand_p01={} ref_p50={} cand_p50={} ref_p99={} cand_p99={} mean_std_max_delta={:.6} worst={}{}",
         status(passed),
         stats_values(report.reference, |stats| stats.mean),
         stats_values(report.candidate, |stats| stats.mean),
