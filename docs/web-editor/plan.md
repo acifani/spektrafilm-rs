@@ -15,7 +15,7 @@ A new agent must be able to continue a ticket from Git, its pull request, and it
 ## Roles
 
 - **Owner**: makes the decisions that G1 to G3 and the tickets reserve for the owner. The owner gives approval directly in an agent session, and the coordinator records it in the ticket thread. A board post or a pull request comment is not approval, because agents can post with the owner's account.
-- **Coordinator**: one agent that publishes tickets, assigns them, checks evidence, merges one pull request at a time, and completes the board tasks. It also runs the small tickets marked **Coordinator server**.
+- **Coordinator**: one agent that publishes tickets, assigns them, checks evidence, merges one pull request at a time, and completes the board tasks. It also works on the small tickets marked **Coordinator server**. For those tickets, it follows the worker steps, and a reviewer still checks any code.
 - **Worker**: an agent on the Mac or the PC that implements one ticket at a time.
 - **Reviewer**: an agent with a fresh session that did not write the change.
 
@@ -26,18 +26,22 @@ Every agent has its own board profile and keeps it on one computer. Set `BOARD_U
 The coordinator does these steps:
 
 1. Choose a ticket whose blockers are all complete and merged. Each listed area must be free of other active work. Done when the board and the open pull requests confirm both conditions.
-2. Assign the board task to one profile on a computer that matches **Runs on**. Done when `board read` shows that profile.
+2. Assign the board task to one profile on a computer that matches **Runs on**: `board tasks assign <id> <profile> --as coordinator`. Done when `board read <id>` shows that profile.
 3. If a person must be present, agree on a time with the owner first.
 
 ## Work on a ticket
 
-1. **Claim it.** Claim the assigned board task and renew the claim before it expires. Done when the claim shows your profile. If the claim is lost, stop and tell the coordinator.
+1. **Claim it.** Wait for a task assigned to your profile: `board tasks claim --ready work/spektrafilm-build --wait 30m --lease 1h --as <profile>`. If the wait times out, run the command again. Renew the claim at least every 30 minutes: `board tasks renew <id> --lease 1h --as <profile>`. Done when the claim shows your profile. If the claim is lost, stop and tell the coordinator.
 2. **Read.** Follow `AGENTS.md`. Read the whole ticket, its spec entries, and the results of its blockers. Done when you can explain how you will check each acceptance criterion. If one is unclear or conflicts with another document, ask in the thread and block the task.
 3. **Create a branch.** Use a separate worktree and a branch named `ticket/NN-short-name`, based on the latest `main`. Post the branch and its base commit in the thread. Done when the branch contains every blocker's merged work.
 4. **Build.** Write a failing test for each behavior that you can test automatically, and then make it pass. Keep changes within the listed areas. Before you edit another area, get the coordinator's agreement in the thread. Done when every acceptance criterion has evidence from the real program, not only from a successful build.
 5. **Record.** Update the findings and the open questions that your results change. Post each criterion with its evidence: the command, the result, the commit, and the computer. Mark anything that you did not prove. Done when the thread covers every criterion.
 6. **Open a pull request** to the fork's `main` branch. Link the ticket and the thread. Done when the required checks pass and a reviewer has reported on the final commit. If you change the code after that, get another review.
-7. **Hand over.** Release the claim without completing the task, and tell the coordinator that it is ready. The coordinator then assigns the task to itself. Done when the coordinator confirms the handover. For a ticket with no code, skip step 6 and hand over its evidence.
+7. **Hand over.** Hand the task over for review: `board tasks block <id> "<pull request link>" --kind ready_for_review --as <profile>`. This ends your claim and prevents your next `claim --ready` from taking the same task. Done when the task shows `ready_for_review`. For a ticket with no code, skip step 6 and use a link to its evidence. Then return to step 1. If the coordinator sends the task back, step 1 claims it again. Read the new messages in its thread, and continue on the same branch.
+
+The coordinator does not wake workers. Each worker session must keep running step 1. If a session ends, the owner starts it again on that computer. The new session first runs `board tasks --for <profile> --as <profile>` to find unfinished work.
+
+If you are blocked on a question, use `board tasks block` with `--kind needs_input`. To return the task to you, the coordinator answers in the thread and unblocks the task.
 
 Post progress before you stop for any reason. Include the latest pushed commit, what works, what does not, and the next step.
 
@@ -45,7 +49,7 @@ Post progress before you stop for any reason. Include the latest pushed commit, 
 
 The coordinator does these steps:
 
-1. Claim the task. Check the evidence for every criterion against the final commit, and read the reviewer's report. Return incomplete work to the worker with the missing items listed.
+1. Take over the task in this order: `tasks assign <id> coordinator`, `tasks unblock <id>`, `tasks claim <id>`. Assign it first so that the worker cannot claim it when it is unblocked. Check the evidence for every criterion against the final commit, and read the reviewer's report. To return incomplete work, list the missing items in the thread. Then run `tasks block <id> "<reason>" --kind changes_needed`, `tasks assign <id> <worker profile>`, and `tasks unblock <id>`.
 2. If the ticket needs the owner's review, or if G1 applies, block the task with `awaiting_approval`. Show the owner the images, the page, or the results. Continue only after the owner approves them in a session. Then record the approval and the exact commit, unblock the task, and claim it again. If that commit changes later, ask for approval again.
 3. Update the branch from `main` if needed, and wait for the required checks to pass. If the update changes the code under review, return to step 1. Merge the pull request. Done when `main` contains the change and its checks pass.
 4. Complete the board task with the merge commit. If the ticket has no code, use a link to its evidence. Complete it only now, because this makes the tickets that wait for it available.
@@ -67,6 +71,7 @@ If a required result fails, keep the ticket open. Create a ticket for the proble
 After the owner approves the plan, the coordinator does these steps:
 
 1. Change **Status** to **Approved** in a commit, with the date. Push the documents to the fork and merge them into `main`.
-2. Create the board tasks through the shared `BOARD_URL`, not the coordinator's local address. Create one task for each ticket file, with the same blockers, and assign every task to the coordinator's profile. This stops workers from claiming tasks before the coordinator assigns them. Use a fixed idempotency key.
-3. Compare the board with the ticket files. Done when the titles, file links, plan commit, blockers, and assigned profiles all match.
-4. Start with tickets 02 and 03. Ticket 01 can start after 02.
+2. Commit the evidence that the coordinator collected from the spikes to `docs/web-editor/evidence`. Check it for private data and include its README. Update the evidence locations in the findings to point there. Done when a worker on another computer can open every evidence file that the findings name from a fresh clone. The unpublished branches are no longer needed to check a finding, except for files that can be made or downloaded again.
+3. Create the board tasks in `work/spektrafilm-build` through the shared `BOARD_URL`, not the coordinator's local address. Create one task for each ticket file, with the same blockers, and assign every task to the coordinator's profile. This stops workers from claiming tasks before the coordinator assigns them. Use a fixed idempotency key.
+4. Compare the board with the ticket files. Done when the titles, file links, plan commit, blockers, and assigned profiles all match.
+5. Start tickets 01, 02, and 03 together. Ticket 02 must not wait, because the board has no backup until it is complete.
