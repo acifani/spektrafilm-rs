@@ -1,0 +1,55 @@
+--- a/src/decompressors/crx/decoder.rs
++++ b/src/decompressors/crx/decoder.rs
+@@ -14,7 +14,7 @@
+ use itertools::izip;
+ use log::debug;
+ use rayon::prelude::*;
+-use std::{convert::TryInto, io::Cursor, time::Instant};
++use std::{convert::TryInto, io::Cursor};
+ 
+ /// Maximum value for K during Adaptive Golomb-Rice for K prediction
+ pub(super) const PREDICT_K_MAX: u32 = 15;
+@@ -164,7 +164,6 @@
+   /// Decoding processes all planes in all tiles and assembles the
+   /// decoded planes into proper tile output position and CFA pattern.
+   pub fn decode(mut self, mdat: &[u8]) -> Result<Vec<u16>> {
+-    let instant = Instant::now();
+     debug!("Tile configuration: rows: {}, columns: {}", self.tile_rows, self.tile_cols);
+     // Build nested Tiles/Planes/Bands
+     let mut tiles = parse_header(self.get_header(mdat))?;
+@@ -210,7 +209,6 @@
+         return Err(e);
+       }
+     }
+-    debug!("MDAT decoding and CFA build: {} s", instant.elapsed().as_secs_f32());
+     Ok(cfa)
+   }
+ 
+--- a/src/imgop/sensor/bayer/ppg.rs
++++ b/src/imgop/sensor/bayer/ppg.rs
+@@ -3,7 +3,7 @@
+ 
+ use multiversion::multiversion;
+ use rayon::prelude::*;
+-use std::{ops::Add, time::Instant};
++use std::ops::Add;
+ 
+ use crate::{
+   cfa::{CFA, CFA_COLOR_B, CFA_COLOR_G, CFA_COLOR_R, PlaneColor},
+@@ -43,8 +43,6 @@
+     if !cfa.is_rgb() {
+       panic!("CFA pattern '{}' is not a RGB pattern, can not demosaic with PPG", cfa);
+     }
+-    // Measure time
+-    let now = Instant::now();
+ 
+     // The ROI changes the pattern if not perfectly aligned on the origin pattern
+     let cfa_roi = cfa.shift(roi.p.x, roi.p.y);
+@@ -58,7 +56,6 @@
+     interpolate_rb_at_green(&mut rgb, &cfa_roi);
+     interpolate_rb_at_non_green(&mut rgb, &cfa_roi);
+ 
+-    log::debug!("PPG total debayer time: {:.5}s", now.elapsed().as_secs_f32());
+     rgb
+   }
+ }

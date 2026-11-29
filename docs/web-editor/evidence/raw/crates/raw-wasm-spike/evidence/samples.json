@@ -1,0 +1,102 @@
+[
+ {
+  "id": "dng_d80",
+  "p": "<local>/sample.dng",
+  "url": "https://raw.pixls.us/getfile.php/1988/nice/Nikon%20-%20D80%20-%2016bit%20(3:2).dng",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "5095ca264e763624cd3aa62940286dd1bcff4504eefa1ce61cbb72f50f8426bb",
+  "match": true,
+  "desc": "Nikon D80 16bit (3:2)",
+  "mb": 7.9
+ },
+ {
+  "id": "dng_mi8",
+  "p": "<local>/sample.dng",
+  "url": "https://raw.pixls.us/getfile.php/3662/nice/Xiaomi%20-%20MI%208%20-%2016bit%20(16:9).dng",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "f1793dd915e12a7c7c0a8a83cab269f05ae99cc6155e81dc913feed57e6ce8a5",
+  "match": true,
+  "desc": "Xiaomi MI 8 16bit (16:9)",
+  "mb": 8.75
+ },
+ {
+  "id": "arw_7s",
+  "p": "<local>/sample.arw",
+  "url": "https://raw.pixls.us/getfile.php/1581/nice/Sony%20-%20ILCE-7S%20-%2014bit%2014bit%20compressed%20(3:2).ARW",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "7cc338a0abc8fdad32d61006f1f8f412297b93e040c7efba572eb2bd8f8e8be2",
+  "match": true,
+  "desc": "Sony ILCE-7S 14bit 14bit compressed (3:2)",
+  "mb": 12.5
+ },
+ {
+  "id": "arw_7m5",
+  "p": "<local>/sample.arw",
+  "url": "https://raw.pixls.us/getfile.php/8849/nice/Sony%20-%20ILCE-7M5%20-%2014bit%20(3:2).ARW",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "c16cae99d26a2f8ad183d31a23823310a994aa058d55cfe56e4f82ba56865f57",
+  "match": true,
+  "desc": "Sony ILCE-7M5 14bit (3:2)",
+  "mb": 10.95
+ },
+ {
+  "id": "nef_d40",
+  "p": "<local>/sample.nef",
+  "url": "https://raw.pixls.us/getfile.php/3618/nice/Nikon%20-%20D40%20-%2012bit%2012bit%20compressed%20(Lossy%20(type%201))%20(3:2).NEF",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "44e88bc77b7a531b22647bcd07b9393c4568062e8f0906d3bbdecb42fbe29e03",
+  "match": true,
+  "desc": "Nikon D40 12bit 12bit compressed (Lossy (type 1)) (3:2)",
+  "mb": 5.57
+ },
+ {
+  "id": "nef_z6_3",
+  "p": "<local>/sample.nef",
+  "url": "https://raw.pixls.us/getfile.php/7810/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20(3:2).NEF",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "a8fa2cacadcf9dc85475ebcf37fcc32614072bc155e39d01491cb9e293c1343d",
+  "match": true,
+  "desc": "Nikon Z6_3 8bit compressed (3:2)",
+  "mb": 6.22
+ },
+ {
+  "id": "cr3_r6",
+  "p": "<local>/sample.cr3",
+  "url": "https://raw.pixls.us/getfile.php/4659/nice/Canon%20-%20EOS%20R6%20-%203:2.CR3",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "74abb0a113d075ad9887a058082f40dd2a938c4813a08474d82356f11a027778",
+  "match": true,
+  "desc": "Canon EOS R6 3:2",
+  "mb": 5.03
+ },
+ {
+  "id": "cr3_r5",
+  "p": "<local>/sample.cr3",
+  "url": "https://raw.pixls.us/getfile.php/4695/nice/Canon%20-%20EOS%20R5%20-%203:2.CR3",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "88497fe7f71018ce35810e6b033fb696c7792b57e8c73e842d8326095287526a",
+  "match": true,
+  "desc": "Canon EOS R5 3:2",
+  "mb": 10.89
+ },
+ {
+  "id": "raf_xt30ii",
+  "p": "<local>/sample.raf",
+  "url": "https://raw.pixls.us/getfile.php/5064/nice/Fujifilm%20-%20X-T30%20II%20-%2014bit%2014bit%20compressed%20(3:2).RAF",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "5e2678038377cc7f146ceb7693c08535fa1af162cec705d06b0446c3d3017d47",
+  "match": true,
+  "desc": "Fujifilm X-T30 II 14bit 14bit compressed (3:2)",
+  "mb": 18.51
+ },
+ {
+  "id": "raf_x100",
+  "p": "<local>/sample.raf",
+  "url": "https://raw.pixls.us/getfile.php/2392/nice/Fujifilm%20-%20FinePix%20X100%20-%2012bit%2012bit%20uncompressed%20(3:2).RAF",
+  "lic": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sha": "1f4aea4fa43dd314f8b90954d7823655d4906d3e468a9ea014652b872a68db16",
+  "match": true,
+  "desc": "Fujifilm FinePix X100 12bit 12bit uncompressed (3:2)",
+  "mb": 19.02
+ }
+]

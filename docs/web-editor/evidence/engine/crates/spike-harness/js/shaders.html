@@ -1,0 +1,32 @@
+<!doctype html><script type="module">
+const post=o=>fetch('/result',{method:'POST',body:JSON.stringify(o)});
+const lim=l=>{const o={};for(const k in l)o[k]=l[k];return o;};
+try{
+ const R={secure:isSecureContext,gpu:!!navigator.gpu,ua:navigator.userAgent};
+ if(!navigator.gpu){await post(R);throw 0;}
+ const get=()=>navigator.gpu.requestAdapter({powerPreference:'high-performance'});
+ let a=await get();
+ if(!a){R.adapter=null;await post(R);throw 0;}
+ const i=a.info;R.info={vendor:i.vendor,architecture:i.architecture,device:i.device,description:i.description,isFallback:i.isFallbackAdapter??a.isFallbackAdapter};
+ R.limits=lim(a.limits);R.features=[...a.features];
+ const src=await (await fetch('/shaders')).json();
+ const raise=['maxStorageBufferBindingSize','maxBufferSize','maxComputeWorkgroupsPerDimension','maxBindGroups','maxComputeInvocationsPerWorkgroup','maxComputeWorkgroupSizeX','maxComputeWorkgroupSizeY','maxComputeWorkgroupSizeZ'];
+ const test=async(name,req,xf)=>{
+  const ad=await get();const d=await ad.requestDevice({requiredLimits:req});const out={limits:{inv:d.limits.maxComputeInvocationsPerWorkgroup,x:d.limits.maxComputeWorkgroupSizeX,storage:d.limits.maxStorageBuffersPerShaderStage,binding:d.limits.maxStorageBufferBindingSize},ok:[],fail:{}};
+  for(const [f,s0] of Object.entries(src)){
+   const s=xf(s0);d.pushErrorScope('validation');const errs=[];
+   const m=d.createShaderModule({code:s});const ci=await m.getCompilationInfo();
+   for(const q of ci.messages)errs.push(q.type+': '+q.message);
+   const entries=[...s.matchAll(/@binding\((\d+)\)\s*var<([^>]+)>/g)].map(x=>({binding:+x[1],visibility:GPUShaderStage.COMPUTE,buffer:{type:x[2].includes('uniform')?'uniform':x[2].includes('read_write')?'storage':'read-only-storage'}}));
+   try{const l=d.createBindGroupLayout({entries});await d.createComputePipelineAsync({layout:d.createPipelineLayout({bindGroupLayouts:[l]}),compute:{module:m,entryPoint:'main'}});}catch(e){errs.push('pipeline: '+e.message);}
+   const ve=await d.popErrorScope();if(ve)errs.push('scope: '+ve.message);
+   if(errs.some(e=>!/^(info|warning):/.test(e)))out.fail[f]=errs;else out.ok.push(f);
+  }
+  d.destroy();R[name]=out;
+ };
+ await test('asWritten_defaultLimits',{},s=>s);
+ await test('asWritten_appLimits',Object.fromEntries(raise.map(k=>[k,a.limits[k]])),s=>s);
+ await test('variant256_defaultLimits',{},s=>s.replaceAll('@workgroup_size(1024)','@workgroup_size(256)'));
+ await post(R);
+}catch(e){if(e!==0)await post({exception:String(e&&e.stack||e)});}
+</script>

@@ -1,0 +1,27 @@
+[package]
+name = "spike-harness"
+version = "0.0.0"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "spike-native"
+path = "src/main.rs"
+
+[features]
+precision-f64 = ["spektrafilm-math/precision-f64", "spektrafilm-model/precision-f64", "spektrafilm-core/precision-f64", "spektrafilm-gpu/precision-f64"]
+wgpu = ["spektrafilm-gpu/wgpu-backend"]
+
+[dependencies]
+spektrafilm-math.workspace = true
+spektrafilm-model.workspace = true
+spektrafilm-core.workspace = true
+spektrafilm-gpu.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.121"
