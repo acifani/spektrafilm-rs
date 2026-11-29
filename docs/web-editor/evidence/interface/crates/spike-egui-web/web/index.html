@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>WebGPU hardware check</title>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./results.js"></script>
+<script defer src="./checks.js"></script>
+<script type="module" src="./egui-host.js"></script>
+</head>
+<body>
+<h1>WebGPU hardware check</h1>
+<p>Throwaway test page. <strong>What it collects:</strong> your browser's user agent, whether the page is secure, the GPU details, features and limits the browser exposes, the shader and egui test results, the test control values, and canvas and screen-scale numbers. It does not collect file names, file contents or this page's address. Results stay on this page until you copy or download them. Nothing is uploaded.</p>
+<ol>
+<li>Wait for part 1 to show a total out of 26 shaders, or a clear failure.</li>
+<li>In part 2, drag <em>Pattern scale</em> and <em>EV compensation</em>. Both should change the moving pattern.</li>
+<li>Choose each of the three display paths for about 2 seconds. Compare the flat purple block in the pattern's top-left corner with the reference swatch, then answer the questions.</li>
+<li>Choose path 3, select <em>Measure for 10 seconds</em>, and keep dragging <em>Pattern scale</em> until it finishes. Keep this tab visible.</li>
+<li>Select <em>Copy results</em>. If that fails, use <em>Download results</em> or copy the text box by hand.</li>
+</ol>
+<p>
+<button id="copy" type="button">Copy results</button>
+<button id="download" type="button">Download results</button>
+<span id="copy-status" role="status"></span>
+</p>
+
+<h2>1. Browser and engine shader checks (plain JavaScript)</h2>
+<p id="checks-status" class="status" role="status">Not started. If this does not change, the script did not load. Serve this folder over HTTPS or localhost, not file://.</p>
+<table><caption>Key limits</caption><thead><tr><th>Limit</th><th>Adapter</th><th>Granted device</th></tr></thead><tbody id="limits"></tbody></table>
+<table><caption>Original WGSL files from commit 9dd59b0</caption><thead><tr><th>Shader</th><th>Result</th><th>Exact messages</th></tr></thead><tbody id="shaders"></tbody></table>
+<p>Each pipeline uses <code>layout: "auto"</code>. The desktop engine writes its own binding layouts, so a pass here does not test those layouts, run the shader or check its output.</p>
+
+<h2>2. egui control panel and GPU texture (eframe, WebGPU only)</h2>
+<p id="egui-status" class="status" role="status">Not started. If this does not change, the script did not load.</p>
+<p>Reference colour: <span id="swatch"></span> rgb(128, 64, 191)</p>
+<p>
+<label><input type="checkbox" id="saw-moving"> The pattern moves</label>
+<label><input type="checkbox" id="saw-slider"> Both sliders change it</label>
+<label>Path 1 purple <select id="path1"><option>not answered</option><option>matches</option><option>too light</option><option>too dark</option><option>not shown</option></select></label>
+<label>Path 2 purple <select id="path2"><option>not answered</option><option>matches</option><option>too light</option><option>too dark</option><option>not shown</option></select></label>
+<label>Path 3 purple <select id="path3"><option>not answered</option><option>matches</option><option>too light</option><option>too dark</option><option>not shown</option></select></label>
+</p>
+<p><button id="measure" type="button" disabled>Measure for 10 seconds</button> <span id="measure-status" role="status"></span></p>
+<p>These are CPU-side frame intervals. They are <strong>not GPU time</strong> and <strong>not proof of the 100 ms slider target</strong>. The engine is stubbed.</p>
+<div id="canvas-box"><canvas id="app"></canvas></div>
+
+<h2>Results</h2>
+<textarea id="json" readonly rows="16" aria-label="Results as JSON"></textarea>
+</body>
+</html>
