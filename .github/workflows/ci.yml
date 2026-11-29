@@ -13,6 +13,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The caches hold downloaded sources only, never target/. OpenBLAS is compiled
+# for the CPU of the machine that builds it. On a runner with a different CPU,
+# a cached copy can crash with an illegal instruction.
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -47,10 +50,8 @@ jobs:
           rustup default "$RUST_VERSION"
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: lint-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/.cargo/registry
+          key: sources-lint-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       # Clippy style rules are off because most of their warnings are about
       # the engine's numeric constants, and editing those could change output.
       # The last three flags allow kinds of compiler warning that the code
@@ -87,10 +88,8 @@ jobs:
           rustup default "$RUST_VERSION"
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/.cargo/registry
+          key: sources-test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - name: Build
         run: cargo build --locked --workspace --all-targets
       - name: Test
@@ -123,10 +122,8 @@ jobs:
           rustup default "$RUST_VERSION"
       - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: f64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/.cargo/registry
+          key: sources-f64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - name: Build the f64 exporter
         run: cargo build --locked -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64
       - name: Test the engine in f64
