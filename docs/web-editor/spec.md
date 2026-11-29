@@ -1,6 +1,6 @@
 # Browser editor spec
 
-**Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. The [implementation plan](plan.md) is proposed, and G3 must be met before work starts.
+**Status:** The design is agreed. The first hardware test covered Chrome on the Windows test computer (F25). Milestone 2 tests the other supported setups. The owner approved the [implementation plan](plan.md) on 2026-11-29, which meets G3.
 
 IDs are permanent. To change an entry, get the owner's approval. Approval is not needed to record a result, an answer, or a choice that follows a rule in this spec. Then edit the entry in a pull request that states the reason and links the evidence. Task boards track work and hold discussion. Decisions change only here and in the ADRs.
 

@@ -1,6 +1,6 @@
 # Browser editor implementation plan
 
-**Status:** Proposed. G3 in [the spec](spec.md) must be met before any ticket starts.
+**Status:** Approved by the owner on 2026-11-29. This meets G3 in [the spec](spec.md).
 
 The plan is the set of files in [tickets/](tickets/). Each ticket is small enough for one agent to finish in a fresh session, and its result can be checked on its own.
 
