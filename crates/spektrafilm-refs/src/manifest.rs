@@ -4,6 +4,11 @@
 //! platform, the build profile, the full runtime params for every case, and the
 //! hash of every file. It also states whether the references are approved.
 //! Generated reference sets are always provisional in this ticket.
+//!
+//! `GrainParams` and `GlareParams` omit their seed from the runtime params when
+//! it has the default value (grain 0, glare 42). The manifest records the
+//! effective seeds in `grain_seed` and `glare_seed`, so a saved reference names
+//! them even when they do not appear in `params`.
 
 use std::path::Path;
 
@@ -44,6 +49,16 @@ pub struct ManifestCase {
     pub stat_mean_limit: Option<f64>,
     #[serde(default)]
     pub stat_std_limit: Option<f64>,
+    /// Effective grain RNG seed base. Recorded even when the params omit the
+    /// default 0, so a saved reference names it. `None` only in manifests
+    /// written before the field existed.
+    #[serde(default)]
+    pub grain_seed: Option<u32>,
+    /// Effective glare RNG seed. Recorded even when the params omit the default
+    /// 42, so a saved reference names it. `None` only in manifests written
+    /// before the field existed.
+    #[serde(default)]
+    pub glare_seed: Option<u32>,
     /// Full `RuntimeParams` after pipeline calibration, kept as raw JSON so the
     /// manifest stores the exact values that made the reference.
     pub params: Box<serde_json::value::RawValue>,
@@ -62,6 +77,8 @@ impl PartialEq for ManifestCase {
             && self.blake3 == other.blake3
             && self.stat_mean_limit == other.stat_mean_limit
             && self.stat_std_limit == other.stat_std_limit
+            && self.grain_seed == other.grain_seed
+            && self.glare_seed == other.glare_seed
             && self.params.get() == other.params.get()
     }
 }
@@ -162,6 +179,8 @@ mod tests {
                 blake3: "0123456789abcdef".to_string(),
                 stat_mean_limit: Some(0.05),
                 stat_std_limit: Some(0.05),
+                grain_seed: Some(0),
+                glare_seed: Some(42),
                 params: serde_json::value::to_raw_value(&serde_json::json!({
                     "camera": {"auto_exposure": false},
                     "io": {"input_color_space": "sRGB"}
@@ -185,6 +204,8 @@ mod tests {
         assert_eq!(value["cases"][0]["blake3"], "0123456789abcdef");
         assert_eq!(value["cases"][0]["stat_mean_limit"], 0.05);
         assert_eq!(value["cases"][0]["stat_std_limit"], 0.05);
+        assert_eq!(value["cases"][0]["grain_seed"], 0);
+        assert_eq!(value["cases"][0]["glare_seed"], 42);
         assert_eq!(value["cases"][0]["mode"], "pixel");
     }
 
@@ -219,6 +240,18 @@ mod tests {
         let text = serde_json::to_string(&manifest).expect("serialize");
         let error = Manifest::parse(&text).expect_err("wrong schema");
         assert!(error.to_string().contains("unsupported manifest schema"));
+    }
+
+    #[test]
+    fn missing_seed_fields_remain_compatible() {
+        let manifest = sample();
+        let mut value = serde_json::to_value(&manifest).expect("serialize");
+        let case = value["cases"][0].as_object_mut().expect("case object");
+        case.remove("grain_seed");
+        case.remove("glare_seed");
+        let parsed: Manifest = serde_json::from_value(value).expect("parse old manifest");
+        assert_eq!(parsed.cases[0].grain_seed, None);
+        assert_eq!(parsed.cases[0].glare_seed, None);
     }
 
     #[test]

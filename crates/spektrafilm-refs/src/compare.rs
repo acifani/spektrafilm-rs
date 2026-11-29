@@ -12,11 +12,14 @@
 //!   deviation deltas; quantiles are reported as diagnostics because their
 //!   sampling error at these sizes is larger than the effects being checked.
 //!
-//! At n = 16384 samples per channel and sigma = 20 8-bit units, the standard
-//! error of the mean is about 20/sqrt(16384) = 0.16 units and the standard
-//! error of the standard deviation is about 20/sqrt(2*16384) = 0.11 units.
-//! A 1.0-unit tolerance is therefore several standard errors. Quantile
-//! standard errors are larger, so they are not part of the limit.
+//! The limits are not derived from an iid standard error. Grain is blurred by
+//! 0.65 px, so neighboring pixels are correlated and the iid standard error
+//! understates the mean variation: at 16384 samples per channel and sigma 20
+//! 8-bit units the iid error would be about 0.16, while the measured
+//! seed-to-seed mean variation is about 0.39. The per-case limits in `case.rs`
+//! are therefore measured from real engine renders over independent seeds
+//! (reported by `tests/seed_limits.rs`). Quantiles are reported as diagnostics
+//! because their sampling error is larger than the effects being checked.
 //!
 //! Non-finite values always fail in both modes. Images of different sizes
 //! return an error instead of panicking.
@@ -472,10 +475,12 @@ pub fn compare_pixels(
 /// standard deviation, and p01/p50/p99 are computed per channel.
 ///
 /// The pass/fail limits apply separately to the mean and standard-deviation
-/// deltas. At 16384 samples per channel and sigma = 20 units, their standard
-/// errors are about 0.16 and 0.11 units. Quantiles are reported but are not
-/// part of the limits; their sampling error is larger than the effects being
-/// checked.
+/// deltas. They are per-case values measured from real engine renders with
+/// independent seeds, not iid standard errors: grain is blurred by 0.65 px, so
+/// pixels are correlated and the iid error understates the measured mean
+/// variation (about 0.39 units at 16384 samples per channel and sigma 20).
+/// Quantiles are reported but are not part of the limits; their sampling error
+/// is larger than the effects being checked.
 pub fn compare_statistics(
     reference: ImageView<'_>,
     candidate: ImageView<'_>,

@@ -10,6 +10,10 @@
 //! random-effect twin keeps the repeatable settings so only grain and glare
 //! differ. The sensitivity test in `tests/sensitivity.rs` renders those twins
 //! and proves that every effect is measurable.
+//!
+//! The engine default RNG seeds are grain 0 and glare 42. `CaseSpec::grain_seed`
+//! and `CaseSpec::glare_seed` return the effective values, and the manifest
+//! records them even when the serialized params omit the defaults.
 
 use anyhow::{Result, bail};
 use spektrafilm_core::params::RuntimeParams;
