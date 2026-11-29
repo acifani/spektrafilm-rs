@@ -216,6 +216,10 @@ pub struct GrainParams {
     /// (upstream n_channels==1 has a single emulsion); not user-facing.
     #[serde(default)]
     pub monochrome: bool,
+    /// Grain RNG seed base. Test/provenance control, not a user-facing
+    /// parameter. Default 0 preserves the historical RNG stream.
+    #[serde(default, skip_serializing_if = "is_default_grain_seed")]
+    pub seed: u64,
 }
 
 fn default_02_f64() -> f64 {
@@ -233,6 +237,9 @@ fn default_density_min_f64() -> [f64; 3] {
 fn default_uniformity_f64() -> [f64; 3] {
     [0.97, 0.99, 0.97]
 }
+fn is_default_grain_seed(seed: &u64) -> bool {
+    *seed == 0
+}
 
 impl Default for GrainParams {
     fn default() -> Self {
@@ -249,6 +256,7 @@ impl Default for GrainParams {
             micro_structure: [0.2, 30.0],
             n_sub_layers: 1,
             monochrome: false,
+            seed: 0,
         }
     }
 }
@@ -418,6 +426,21 @@ pub struct GlareParams {
     pub roughness: f32,
     #[serde(default = "default_half")]
     pub blur: f32,
+    /// Glare RNG seed. Test/provenance control, not a user-facing parameter.
+    /// Default 42 preserves the historical RNG stream.
+    #[serde(
+        default = "default_glare_seed",
+        skip_serializing_if = "is_default_glare_seed"
+    )]
+    pub seed: u64,
+}
+
+fn default_glare_seed() -> u64 {
+    42
+}
+
+fn is_default_glare_seed(seed: &u64) -> bool {
+    *seed == default_glare_seed()
 }
 
 impl Default for GlareParams {
@@ -427,6 +450,7 @@ impl Default for GlareParams {
             percent: 0.03,
             roughness: 0.7,
             blur: 0.5,
+            seed: default_glare_seed(),
         }
     }
 }

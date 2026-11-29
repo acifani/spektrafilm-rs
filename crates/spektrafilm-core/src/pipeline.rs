@@ -1016,7 +1016,8 @@ impl Pipeline {
                     g.uniformity[2] as f32,
                 ],
                 n_sub_layers: n_sub,
-                base_seed: 0,
+                // GPU seed is u32; only the low 32 bits are available.
+                base_seed: g.seed as u32,
                 grain_blur: g.blur,
                 monochrome: g.monochrome,
             })
@@ -1062,7 +1063,8 @@ impl Pipeline {
                 mu: mu as f32,
                 sigma: sigma as f32,
                 blur_px: g.blur,
-                base_seed: 42,
+                // GPU seed is u32; only the low 32 bits are available.
+                base_seed: g.seed as u32,
                 rgb_offset: offset_rgb,
             })
         } else {
