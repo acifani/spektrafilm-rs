@@ -40,6 +40,9 @@ jobs:
           files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           echo "$files"
           code=false
+          # A pull request into another branch can be moved to main later
+          # without a new run, so only skip checks when the base is main.
+          [ "${GITHUB_BASE_REF:-main}" = main ] || code=true
           [ -n "$files" ] || code=true
           while IFS= read -r file; do
             case "$file" in
