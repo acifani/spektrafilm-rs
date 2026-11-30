@@ -238,7 +238,10 @@ impl App {
             return (film, matches!(self.film, FilmState::Failed(_)));
         }
         match self.preview.picture() {
-            Picture::Failed(error) => (format!("Could not make the film picture: {error}."), true),
+            Picture::Failed(error) => (
+                format!("Could not make the film picture: {}.", error.trim_end()),
+                true,
+            ),
             _ if self.preview.is_updating() => (format!("{film}. Updating the picture…"), false),
             Picture::None => (film, false),
             Picture::Ready(times) => {

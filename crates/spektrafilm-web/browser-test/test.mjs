@@ -19,10 +19,11 @@ import { dataFiles, serve, siteDirectory } from "../web.mjs";
 const COLORS = JSON.parse(readFileSync(new URL("film-colors.json", import.meta.url)));
 const PATCH = COLORS.patch;
 // How far the average color of a patch on screen may be from the CPU engine's,
-// in 8-bit steps. The CPU engine's average is not rounded, but the screen is.
-// Rounding can move it by up to half a step. Grain and glare average out. The
-// rest is the difference between the f32 GPU and the CPU engine.
-const FILM_LIMIT = 1;
+// in 8-bit steps. Grain and glare are random, and the GPU and the CPU use
+// different random numbers, but each average covers 4096 pixels. That also
+// evens out most of the rounding to whole steps. The largest difference in the
+// first CI run was 0.22.
+const FILM_LIMIT = 0.5;
 const ERROR_FILL = [110, 24, 24];
 // Four sRGB colors per file, in reading order. The two files share no color, so
 // a preview left over from the other file cannot pass.
@@ -30,6 +31,8 @@ const PNG_COLORS = COLORS.png.input;
 const TIFF_COLORS = COLORS.tiff.input;
 
 const screenshots = fileURLToPath(new URL("../../../target/web/screenshots", import.meta.url));
+// The CI cache can bring back older ones.
+rmSync(screenshots, { recursive: true, force: true });
 mkdirSync(screenshots, { recursive: true });
 const files = mkdtempSync(join(tmpdir(), "spektrafilm-browser-test-"));
 
@@ -205,8 +208,8 @@ async function expectFilm(page, name, colors, ev, place) {
 
 // The exposure slider is 300 pixels wide, and each end has room for half of its
 // handle.
-const SLIDER = { x: 158, y: 35, perEv: 28.5 };
-const RESET = { x: 490, y: 35 };
+const SLIDER = { x: 158, y: 33, perEv: 28.5 };
+const RESET = { x: 468, y: 33 };
 
 // Click on the slider, as a person does.
 async function setExposure(page, ev) {
@@ -580,14 +583,6 @@ try {
     await screenshot(page, `scene-${ev}`);
   }
 
-  // These times are only printed. A CI computer is not a speed benchmark.
-  const texture = (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (x ^ y) & 255];
-  const large = png(4000, 3000, texture);
-  console.log(await openFile(page, "large.png", large, "large.png: 4000 × 3000"));
-  const largeTiff = tiff(4000, 3000, (x, y) => texture(x, y).map((value) => value / 255));
-  console.log(await openFile(page, "large.tif", largeTiff, "large.tif: 4000 × 3000"));
-  await filmStatus(page, "Picture at -1.0 EV");
-  await screenshot(page, "large");
   assert.deepEqual(await page.evaluate(() => gpuWatch.readbacks), [], "the page read from the GPU");
 
   assert.deepEqual(errors, []);
@@ -622,6 +617,15 @@ try {
   await openFile(broken.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
   console.log(await filmStatus(broken.page, "Could not make the film picture"));
   await expectColors(broken.page, "render-failed", PNG_COLORS, true);
+
+  // Open large photos here, because rendering them on a software GPU is slow.
+  // These times are only printed. A CI computer is not a speed benchmark.
+  const texture = (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (x ^ y) & 255];
+  const large = png(4000, 3000, texture);
+  console.log(await openFile(broken.page, "large.png", large, "large.png: 4000 × 3000"));
+  const largeTiff = tiff(4000, 3000, (x, y) => texture(x, y).map((value) => value / 255));
+  console.log(await openFile(broken.page, "large.tif", largeTiff, "large.tif: 4000 × 3000"));
+  await screenshot(broken.page, "large");
   await broken.context.close();
   console.log(`Requests: ${requests.map(({ url }) => new URL(url).pathname).join(" ")}`);
 
