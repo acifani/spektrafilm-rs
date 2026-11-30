@@ -61,6 +61,14 @@ async function openContext(prepare) {
   page.on("websocket", (socket) => requests.push({ url: socket.url(), method: "WebSocket" }));
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
+  await page.addInitScript(() => {
+    window.log = [];
+    for (const type of ["pointerdown", "pointerup"]) {
+      addEventListener(type, (e) => log.push([type, Math.round(e.timeStamp), Math.round(performance.now()), e.target.id]), true);
+    }
+    addEventListener("click", (e) => log.push(["click", Math.round(performance.now()), e.target.id, navigator.userActivation.isActive]), true);
+    addEventListener("cancel", (e) => log.push(["cancel", Math.round(performance.now()), e.target.id]), true);
+  });
   if (prepare) await page.addInitScript(prepare);
   return { context, page, requests, errors };
 }
@@ -278,8 +286,26 @@ try {
   const requestsAtStart = requests.length;
   assert.ok(requestsAtStart > 0);
 
-  await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
-  await expectColors(page, "png", PNG_COLORS);
+  for (let i = 0; i < 12; i++) {
+    const wait = page.waitForEvent("filechooser", { timeout: 4000 }).then((c) => c.setFiles({ name: "colors.png", mimeType: "image/png", buffer: pngPhoto })).then(() => "ok", () => "MISSED");
+    await page.mouse.click(50, 12);
+    const result = await wait;
+    console.log("DIAG per-wait", i, result, JSON.stringify(await page.evaluate(() => log.splice(0))), JSON.stringify(errors));
+    await page.waitForTimeout(300);
+    await page.screenshot();
+  }
+  let chosen = 0;
+  page.on("filechooser", () => chosen++);
+  for (let i = 0; i < 12; i++) {
+    const before = chosen;
+    const wait = page.waitForEvent("filechooser", { timeout: 4000 }).then((c) => c.setFiles({ name: "colors.png", mimeType: "image/png", buffer: pngPhoto })).then(() => "ok", () => "MISSED");
+    await page.mouse.click(50, 12);
+    const result = await wait;
+    console.log("DIAG persistent", i, result, chosen - before, JSON.stringify(await page.evaluate(() => log.splice(0))), JSON.stringify(errors));
+    await page.waitForTimeout(300);
+    await page.screenshot();
+  }
+  process.exit(1);
   await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
   await expectColors(page, "tiff", TIFF_COLORS);
 
