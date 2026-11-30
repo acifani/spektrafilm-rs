@@ -29,8 +29,6 @@ pub fn required_files() -> [String; 4] {
 }
 
 pub struct Film {
-    /// To change only the exposure, use `Pipeline::set_exposure_compensation`.
-    /// It does not need the files.
     pub pipeline: Pipeline,
 }
 
@@ -42,6 +40,13 @@ impl Film {
         let paper = load_profile_by_name(&files, PAPER).map_err(|error| error.to_string())?;
         let pipeline = Pipeline::new_with_spectral(film, paper, params.clone(), &files)?;
         Ok(Self { pipeline })
+    }
+
+    /// Change only the exposure compensation, in EV. This is fast and does not
+    /// need the files. Any other setting needs a new `Film`.
+    #[allow(dead_code)] // The page has no exposure control yet.
+    pub fn set_exposure(&mut self, ev: f32) {
+        self.pipeline.set_exposure_compensation(ev);
     }
 
     /// The film and paper, for example "Kodak Gold 200 on Kodak Portra Endura".
@@ -77,6 +82,21 @@ mod tests {
         assert_eq!(info.target_print.as_deref(), Some(PAPER));
         assert!(film.pipeline.film.is_negative() && !params.io.scan_film);
         assert_eq!(params.camera.exposure_compensation_ev, 0.0);
+    }
+
+    #[test]
+    fn changing_the_exposure_matches_a_new_film() {
+        let mut params = RuntimeParams::default();
+        let mut film = Film::new(files(), &params).unwrap();
+        let old_factor = film.pipeline.print_exposure_factor();
+        film.set_exposure(1.5);
+
+        params.camera.exposure_compensation_ev = 1.5;
+        let new = Film::new(files(), &params).unwrap();
+        let factor = film.pipeline.print_exposure_factor();
+        assert_ne!(factor, old_factor);
+        assert_eq!(factor, new.pipeline.print_exposure_factor());
+        assert_eq!(film.pipeline.params.camera.exposure_compensation_ev, 1.5);
     }
 
     #[test]
