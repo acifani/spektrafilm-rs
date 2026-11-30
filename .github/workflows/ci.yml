@@ -72,6 +72,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq gfortran
           cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
+          cargo test --locked -p spektrafilm-photo --features precision-f64 -- --include-ignored
 
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
