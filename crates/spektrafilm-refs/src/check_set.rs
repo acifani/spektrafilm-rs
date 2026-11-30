@@ -11,9 +11,11 @@
 //! Printing lives with the report so the command stays a thin wrapper.
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use spektrafilm_core::data_source::DataSource;
 use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_math::precision::to_f64;
 
@@ -90,28 +92,26 @@ impl CaseReport {
         }
     }
 
-    fn print(&self) {
+    fn line(&self) -> String {
         if self.unknown {
-            println!("{}: FAIL reference case is not in this build", self.name);
-            return;
+            return format!("{}: FAIL reference case is not in this build", self.name);
         }
         if let Some(error) = &self.error {
-            println!("{}: FAIL {error}", self.name);
-            return;
+            return format!("{}: FAIL {error}", self.name);
         }
         match self.mode {
             CompareMode::Pixel => match &self.pixel {
-                Some(report) => self.print_pixel(report),
-                None => self.print_plain(),
+                Some(report) => self.pixel_line(report),
+                None => self.plain_line(),
             },
             CompareMode::Statistical => match &self.statistical {
-                Some(report) => self.print_statistical(report),
-                None => self.print_plain(),
+                Some(report) => self.statistical_line(report),
+                None => self.plain_line(),
             },
         }
     }
 
-    fn print_pixel(&self, report: &PixelReport) {
+    fn pixel_line(&self, report: &PixelReport) -> String {
         let metrics = &report.metrics;
         let location = report
             .max_location
@@ -121,7 +121,7 @@ impl CaseReport {
             .max_8bit_step_location
             .map(|location| location.to_string())
             .unwrap_or_else(|| "none".to_string());
-        println!(
+        format!(
             "{}: {} pixel max_abs={:.9e} mean_abs={:.9e} max_8bit_step={} max_16bit_step={} matching={:.6} at={} step_at={}{}",
             self.name,
             status(self.passed),
@@ -133,15 +133,15 @@ impl CaseReport {
             location,
             step_location,
             suffix(&self.reasons)
-        );
+        )
     }
 
-    fn print_statistical(&self, report: &StatisticalReport) {
+    fn statistical_line(&self, report: &StatisticalReport) -> String {
         let worst = report
             .worst
             .map(|worst| format!("channel {} {}", worst.channel, worst.metric.as_str()))
             .unwrap_or_else(|| "none".to_string());
-        println!(
+        format!(
             "{}: {} statistical ref_mean={} cand_mean={} ref_std={} cand_std={} ref_p01={} cand_p01={} ref_p50={} cand_p50={} ref_p99={} cand_p99={} max_mean_delta={:.6} max_std_delta={:.6} mean_limit={:.6} std_limit={:.6} worst={}{}",
             self.name,
             status(self.passed),
@@ -161,12 +161,12 @@ impl CaseReport {
             report.std_tolerance,
             worst,
             suffix(&self.reasons)
-        );
+        )
     }
 
     /// A case without metrics passes only when its render was compared by hash.
-    fn print_plain(&self) {
-        println!(
+    fn plain_line(&self) -> String {
+        format!(
             "{}: {} {} {}{}",
             self.name,
             status(self.passed),
@@ -177,7 +177,7 @@ impl CaseReport {
                 "no comparison produced"
             },
             suffix(&self.reasons)
-        );
+        )
     }
 }
 
@@ -209,7 +209,14 @@ impl CheckReport {
 
     /// Print the reference provenance, every case line, and the summary.
     pub fn print(&self) {
-        println!(
+        println!("{self}");
+    }
+}
+
+impl std::fmt::Display for CheckReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
             "reference: commit {} (dirty: {}), rustc {}, platform {}, build {}, threads {}, generated {}",
             self.reference.git_commit,
             self.reference.git_dirty,
@@ -218,15 +225,15 @@ impl CheckReport {
             self.reference.build_profile,
             self.reference.thread_count,
             self.reference.generated_at_utc
-        );
+        )?;
         for case in &self.cases {
-            case.print();
+            writeln!(f, "{}", case.line())?;
         }
-        println!("{}", self.summary());
+        write!(f, "{}", self.summary())
     }
 }
 
-/// Compare `selected` cases against the reference set in `reference_dir`.
+/// Compare `selected` cases against the reference set in `references`.
 ///
 /// The manifest is read and validated first. A manifest case that this build
 /// does not know fails the check, because the reference set has to be
@@ -235,12 +242,12 @@ impl CheckReport {
 /// `options.platform_step_allowance` applies.
 ///
 /// Photo-sized files are read from `photo_dir` when it is given. Without it, a
-/// photo-sized case that has no file in `reference_dir` is rendered and its
+/// photo-sized case that has no file in `references` is rendered and its
 /// hash is compared with the recorded one.
-pub fn check_reference_set(
-    reference_dir: &Path,
+pub fn check_reference_set<R: DataSource + ?Sized, D: DataSource + ?Sized>(
+    references: &R,
     photo_dir: Option<&Path>,
-    data_dir: &Path,
+    data: &D,
     selected: &[CaseSpec],
     options: CheckOptions,
 ) -> Result<CheckReport> {
@@ -249,8 +256,7 @@ pub fn check_reference_set(
     {
         bail!("--stat-tolerance must be a finite non-negative number, got {tolerance}");
     }
-    let manifest_path = reference_dir.join("manifest.json");
-    let manifest = Manifest::read(&manifest_path)?;
+    let manifest = read_manifest(references)?;
     manifest.validate()?;
 
     let reference = ReferenceInfo {
@@ -289,9 +295,9 @@ pub fn check_reference_set(
         let case_report = check_one_case(
             spec,
             &manifest,
-            reference_dir,
+            references,
             photo_dir,
-            data_dir,
+            data,
             &options,
             allowed_step,
         );
@@ -320,43 +326,18 @@ pub fn check_reference_set(
 
 /// Check an approved set that holds files for its small cases only.
 ///
-/// The manifest must be approved and list every case in `expected`, and the
-/// `.f64` files must be exactly those of the small cases. The recorded settings
-/// of every case must match. Only the small cases are rendered and compared,
-/// with no allowance.
+/// The `.f64` files must be exactly those of the small cases. The rest is
+/// checked by [`check_approved_cases`], with no 8-bit difference allowed.
 pub fn check_approved_set(
     reference_dir: &Path,
     data_dir: &Path,
     expected: &[CaseSpec],
 ) -> Result<CheckReport> {
-    let manifest = Manifest::read(&reference_dir.join("manifest.json"))?;
-    if manifest.provisional || !manifest.approved {
-        bail!(
-            "the reference set is not approved: provisional: {}, approved: {}",
-            manifest.provisional,
-            manifest.approved
-        );
-    }
-    for spec in expected {
-        let Some(entry) = manifest.case(spec.name) else {
-            bail!("the approved manifest has no case {:?}", spec.name);
-        };
-        // The comparison below checks the settings of the small cases.
-        if !spec.is_small() {
-            let pipeline = engine::build_pipeline(spec, data_dir)?;
-            let mismatches = settings_mismatches(spec, entry, &pipeline.params)?;
-            if !mismatches.is_empty() {
-                bail!("{}: {}", spec.name, mismatches.join(" | "));
-            }
-        }
-    }
-
-    let small: Vec<CaseSpec> = expected
+    let expected_files: BTreeSet<String> = expected
         .iter()
         .filter(|spec| spec.is_small())
-        .cloned()
+        .map(CaseSpec::file_name)
         .collect();
-    let expected_files: BTreeSet<String> = small.iter().map(CaseSpec::file_name).collect();
     let mut files = BTreeSet::new();
     for entry in std::fs::read_dir(reference_dir)
         .with_context(|| format!("reading {}", reference_dir.display()))?
@@ -374,13 +355,56 @@ pub fn check_approved_set(
         );
     }
 
+    check_approved_cases(reference_dir, data_dir, expected, 0)
+}
+
+/// Check the small cases of an approved set. This needs no file system, so it
+/// also runs in WebAssembly.
+///
+/// The manifest must be approved and list every case in `expected`. The
+/// recorded settings of every case must match. Only the small cases are
+/// rendered and compared. Pixel cases may differ by `max_8bit_step` at 8 bits
+/// and by [`compare::MAX_16BIT_STEP`] at 16 bits.
+pub fn check_approved_cases<R: DataSource + ?Sized, D: DataSource + ?Sized>(
+    references: &R,
+    data: &D,
+    expected: &[CaseSpec],
+    max_8bit_step: u8,
+) -> Result<CheckReport> {
+    let manifest = read_manifest(references)?;
+    if manifest.provisional || !manifest.approved {
+        bail!(
+            "the reference set is not approved: provisional: {}, approved: {}",
+            manifest.provisional,
+            manifest.approved
+        );
+    }
+    for spec in expected {
+        let Some(entry) = manifest.case(spec.name) else {
+            bail!("the approved manifest has no case {:?}", spec.name);
+        };
+        // The comparison below checks the settings of the small cases.
+        if !spec.is_small() {
+            let pipeline = engine::build_pipeline(spec, data)?;
+            let mismatches = settings_mismatches(spec, entry, &pipeline.params)?;
+            if !mismatches.is_empty() {
+                bail!("{}: {}", spec.name, mismatches.join(" | "));
+            }
+        }
+    }
+
+    let small: Vec<CaseSpec> = expected
+        .iter()
+        .filter(|spec| spec.is_small())
+        .cloned()
+        .collect();
     check_reference_set(
-        reference_dir,
+        references,
         None,
-        data_dir,
+        data,
         &small,
         CheckOptions {
-            max_8bit_step: 0,
+            max_8bit_step,
             max_16bit_step: compare::MAX_16BIT_STEP,
             stat_tolerance: None,
             platform_step_allowance: 0,
@@ -388,13 +412,21 @@ pub fn check_approved_set(
     )
 }
 
+fn read_manifest<R: DataSource + ?Sized>(references: &R) -> Result<Manifest> {
+    let bytes = references
+        .read("manifest.json")
+        .context("reading manifest.json")?;
+    let text = std::str::from_utf8(&bytes).context("reading manifest.json")?;
+    Manifest::parse(text).context("reading manifest.json")
+}
+
 #[allow(clippy::too_many_arguments)]
-fn check_one_case(
+fn check_one_case<R: DataSource + ?Sized, D: DataSource + ?Sized>(
     spec: &CaseSpec,
     manifest: &Manifest,
-    reference_dir: &Path,
+    references: &R,
     photo_dir: Option<&Path>,
-    data_dir: &Path,
+    data: &D,
     options: &CheckOptions,
     allowed_step: u8,
 ) -> CaseReport {
@@ -403,7 +435,7 @@ fn check_one_case(
         return CaseReport::error(name, spec.mode, "missing reference in manifest".to_string());
     };
 
-    let rendered = match engine::render_case(spec, data_dir) {
+    let rendered = match engine::render_case(spec, data) {
         Ok(rendered) => rendered,
         Err(error) => return CaseReport::error(name, spec.mode, format!("{error:#}")),
     };
@@ -423,11 +455,14 @@ fn check_one_case(
         Err(error) => return CaseReport::error(name, spec.mode, format!("{error:#}")),
     };
 
-    let reference_path = match photo_dir {
-        Some(photo_dir) if !spec.is_small() => photo_dir.join(&entry.file),
-        _ => reference_dir.join(&entry.file),
+    let reference_bytes = match photo_dir {
+        Some(photo_dir) if !spec.is_small() => photo_dir.read(&entry.file),
+        _ => references.read(&entry.file),
     };
-    if !spec.is_small() && photo_dir.is_none() && !reference_path.exists() {
+    if !spec.is_small()
+        && photo_dir.is_none()
+        && matches!(&reference_bytes, Err(error) if error.kind() == ErrorKind::NotFound)
+    {
         let hash = refs_file::hash_bytes(&refs_file::encode(&candidate_values));
         reasons.extend(manifest.hash_mismatch(entry, &hash));
         return CaseReport {
@@ -441,15 +476,19 @@ fn check_one_case(
             unknown: false,
         };
     }
-    match refs_file::hash_file(&reference_path) {
-        Ok(hash) => reasons.extend(manifest.hash_mismatch(entry, &hash)),
-        Err(error) => reasons.push(format!("{error:#}")),
-    }
-
-    let reference_values = match refs_file::read(&reference_path, entry.width, entry.height) {
-        Ok(values) => Some(values),
+    let reference_values = match reference_bytes {
+        Ok(bytes) => {
+            reasons.extend(manifest.hash_mismatch(entry, &refs_file::hash_bytes(&bytes)));
+            match refs_file::decode_image(&entry.file, &bytes, entry.width, entry.height) {
+                Ok(values) => Some(values),
+                Err(error) => {
+                    reasons.push(format!("{error:#}"));
+                    None
+                }
+            }
+        }
         Err(error) => {
-            reasons.push(format!("{error:#}"));
+            reasons.push(format!("reading {}: {error}", entry.file));
             None
         }
     };

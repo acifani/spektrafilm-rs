@@ -87,6 +87,12 @@ Windows and macOS, the small pixel cases differed from the set by at most
 4.5e-15, with no difference at 8 or 16 bits. The photo-sized cases were
 rendered only on Linux.
 
+The **WebAssembly** CI job runs the same small cases and comparison in Node, on
+every pull request that changes more than docs. Its release build runs on one
+thread. Pixel cases may differ by at most 1 step at 8 bits and 1 level at 16
+bits. Random effects use the same statistical limits as the native check. The
+exact list of `.f64` files is checked only by the native test.
+
 Floating-point results can differ between operating systems and CPU
 architectures. When the manifest platform differs from the current one, the
 `check` command can allow extra pixel steps:
@@ -107,6 +113,12 @@ default).
 # The same test a pull request runs.
 cargo test --locked -p spektrafilm-refs --features precision-f64 \
   --test approved_references -- --nocapture
+
+# The WebAssembly check. It needs Node and a wasm-bindgen-test-runner with the
+# same version as the wasm-bindgen crate in Cargo.lock.
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test --locked --release --target wasm32-unknown-unknown \
+  -p spektrafilm-refs --features precision-f64 --test wasm -- --nocapture
 
 # Compare a set outside the repository. Select cases to skip the photo tier.
 cargo run --locked -p spektrafilm-refs --features precision-f64 -- \

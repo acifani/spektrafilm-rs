@@ -55,12 +55,17 @@ pub fn write(path: &Path, values: &[f64]) -> Result<()> {
 /// Read a reference file and check that it holds exactly one RGB image.
 pub fn read(path: &Path, width: u32, height: u32) -> Result<Vec<f64>> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let values = decode(&bytes).with_context(|| format!("decoding {}", path.display()))?;
+    decode_image(&path.display().to_string(), &bytes, width, height)
+}
+
+/// Decode the bytes of a reference file and check that they hold exactly one
+/// RGB image. Errors include `name`.
+pub fn decode_image(name: &str, bytes: &[u8], width: u32, height: u32) -> Result<Vec<f64>> {
+    let values = decode(bytes).with_context(|| format!("decoding {name}"))?;
     let expected = (width as usize) * (height as usize) * 3;
     if values.len() != expected {
         bail!(
-            "{} holds {} f64 values, expected {} for {width}x{height} RGB",
-            path.display(),
+            "{name} holds {} f64 values, expected {} for {width}x{height} RGB",
             values.len(),
             expected
         );

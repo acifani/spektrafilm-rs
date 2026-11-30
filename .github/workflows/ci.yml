@@ -90,12 +90,17 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: wasm-${{ hashFiles('Cargo.lock') }}
-          restore-keys: wasm-
+          key: wasm-refs-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-refs-
       - if: steps.check.outputs.code
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo build --locked --release --target wasm32-unknown-unknown -p spektrafilm-core --features precision-f64
+          # The test runner must be the same version as the wasm-bindgen crate.
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$RUNNER_TEMP/$name/wasm-bindgen-test-runner"
+          cargo test --locked --release --target wasm32-unknown-unknown -p spektrafilm-refs --features precision-f64 --test wasm -- --nocapture
 
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
