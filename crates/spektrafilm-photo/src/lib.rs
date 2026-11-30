@@ -70,6 +70,10 @@ pub enum PhotoLoadError {
     DecodeRaster(#[source] ImageError),
     #[error("could not decode RAW file: {0}")]
     DecodeRaw(#[source] rawler::RawlerError),
+    #[error("could not allocate decoded photo samples: {0}")]
+    AllocateSamples(#[source] std::collections::TryReserveError),
+    #[error("RAW file dimensions exceed the supported range")]
+    RawDimensionsTooLarge,
     #[error("could not develop RAW file: {0}")]
     DevelopRaw(#[source] rawler::RawlerError),
     #[error("could not develop RAW file: unsupported or damaged sensor data")]
@@ -78,13 +82,13 @@ pub enum PhotoLoadError {
 
 /// Decodes file bytes without applying orientation to the pixels.
 pub fn decode_photo(bytes: Vec<u8>, format: PhotoFormat) -> Result<DecodedPhoto, PhotoLoadError> {
-    let budget_bytes = PHOTO_MEMORY_BUDGET.min(isize::MAX as u64);
+    let budget_bytes = PHOTO_MEMORY_BUDGET;
     decode_with_budget(bytes, format, budget_bytes)
 }
 
 /// Decodes a photo from a newly opened file.
 pub fn decode_photo_file(file: File, format: PhotoFormat) -> Result<DecodedPhoto, PhotoLoadError> {
-    let budget_bytes = PHOTO_MEMORY_BUDGET.min(isize::MAX as u64);
+    let budget_bytes = PHOTO_MEMORY_BUDGET;
     decode_file_with_budget(file, format, budget_bytes)
 }
 
@@ -98,17 +102,14 @@ fn decode_file_with_budget(
     decode_with_budget(bytes, format, budget_bytes)
 }
 
-// An uncompressed 60 MP RGB32F TIFF needs about 2.16 GB for the file,
-// decoded pixels, and TIFF's internal pixel buffer. Converting 60 MP
-// from RGB32F to f64 Scalar also needs up to 2.16 GB in a later phase.
-const PHOTO_MEMORY_BUDGET: u64 = 3 * 1024 * 1024 * 1024;
+const PHOTO_MEMORY_BUDGET: u64 = 16 * 1024 * 1024 * 1024;
 
 fn read_photo_bytes(
     mut reader: impl Read,
     len: u64,
     budget_bytes: u64,
 ) -> Result<Vec<u8>, PhotoLoadError> {
-    if len > budget_bytes {
+    if len > budget_bytes.min(isize::MAX as u64) {
         return Err(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes });
     }
     let len =
@@ -151,9 +152,8 @@ fn decode_with_budget(
     };
 
     // PNG needs its internal limit before the decoder is constructed.
-    let decoder_budget = decode_budget / 2;
     let mut limits = Limits::default();
-    limits.max_alloc = Some(decoder_budget);
+    limits.max_alloc = Some(decode_budget);
     let mut reader = ImageReader::new(Cursor::new(bytes));
     reader.limits(limits);
     if let Some(codec) = codec {
@@ -162,14 +162,22 @@ fn decode_with_budget(
     let reader = reader
         .with_guessed_format()
         .map_err(PhotoLoadError::DetectRaster)?;
+    let is_tiff = reader.format() == Some(ImageFormat::Tiff);
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
     if !raster_buffers_fit(
         decoder.dimensions(),
         decoder.total_bytes(),
-        decoder_budget,
+        decode_budget,
         budget_bytes,
+        is_tiff,
     ) {
         return Err(too_large());
+    }
+    if is_tiff {
+        // The image decoder accounts for its internal TIFF buffer, but the caller also allocates its output.
+        let mut tiff_limits = Limits::default();
+        tiff_limits.max_alloc = Some(decode_budget - decoder.total_bytes());
+        decoder.set_limits(tiff_limits).map_err(decode_error)?;
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let rgb = DynamicImage::from_decoder(decoder)
@@ -177,10 +185,16 @@ fn decode_with_budget(
         .into_rgb32f();
     let (width, height) = rgb.dimensions();
     let samples = rgb.into_raw().into_par_iter();
-    let data = match color_space {
-        PhotoColorSpace::LinearSrgb => samples.map(|v| srgb_decode(from_f32(v))).collect(),
-        PhotoColorSpace::Unspecified => samples.map(from_f32).collect(),
-    };
+    let mut data = Vec::new();
+    data.try_reserve_exact(samples.len())
+        .map_err(PhotoLoadError::AllocateSamples)?;
+    data.resize(samples.len(), Scalar::default());
+    data.par_iter_mut().zip(samples).for_each(|(out, v)| {
+        *out = match color_space {
+            PhotoColorSpace::LinearSrgb => srgb_decode(from_f32(v)),
+            PhotoColorSpace::Unspecified => from_f32(v),
+        };
+    });
     Ok(DecodedPhoto {
         image: ImageBuf::from_data(width, height, data),
         color_space,
@@ -193,8 +207,12 @@ fn raster_buffers_fit(
     decoded_bytes: u64,
     decoder_budget: u64,
     budget_bytes: u64,
+    is_tiff: bool,
 ) -> bool {
-    if decoded_bytes > decoder_budget {
+    if decoded_bytes
+        .checked_mul(if is_tiff { 3 } else { 2 })
+        .is_none_or(|bytes| bytes > decoder_budget)
+    {
         return false;
     }
     let samples = u64::from(width)
@@ -209,6 +227,12 @@ fn raster_buffers_fit(
         .checked_mul(size_of::<f32>() as u64)
         .zip(samples.checked_mul(size_of::<Scalar>() as u64))
         .and_then(|(rgb_bytes, scalar_bytes)| {
+            if rgb_bytes > isize::MAX as u64
+                || scalar_bytes > isize::MAX as u64
+                || decoded_bytes > isize::MAX as u64
+            {
+                return None;
+            }
             rgb_bytes.checked_add(decoded_bytes.max(scalar_bytes))
         })
         .is_some_and(|peak_bytes| peak_bytes <= budget_bytes)
@@ -230,7 +254,7 @@ fn decode_raw(bytes: Vec<u8>) -> Result<DecodedPhoto, PhotoLoadError> {
         .map_err(|_| PhotoLoadError::InvalidRawDevelopment)?
         .map_err(PhotoLoadError::DevelopRaw)?;
     Ok(DecodedPhoto {
-        image: developed_image(pixels),
+        image: developed_image(pixels)?,
         color_space: PhotoColorSpace::LinearSrgb,
         orientation,
     })
@@ -251,37 +275,33 @@ fn raw_exif_orientation(source: &RawSource, params: &RawDecodeParams) -> Option<
     Orientation::from_exif(u8::try_from(value).ok()?)
 }
 
-fn developed_image(pixels: Intermediate) -> ImageBuf {
+fn developed_image(pixels: Intermediate) -> Result<ImageBuf, PhotoLoadError> {
+    let dimensions = pixels.dim();
+    let (width, height) = (dimensions.w, dimensions.h);
+    let width_u32 = u32::try_from(width).map_err(|_| PhotoLoadError::RawDimensionsTooLarge)?;
+    let height_u32 = u32::try_from(height).map_err(|_| PhotoLoadError::RawDimensionsTooLarge)?;
+    let count = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or(PhotoLoadError::RawDimensionsTooLarge)?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(count)
+        .map_err(PhotoLoadError::AllocateSamples)?;
+    data.resize(count, Scalar::default());
+    let output = data.par_chunks_exact_mut(3);
     let linear_sample = |v: f32| from_f32(v.max(0.0));
     match pixels {
-        Intermediate::Monochrome(pixels) => ImageBuf::from_data(
-            pixels.width as u32,
-            pixels.height as u32,
-            pixels
-                .data
-                .par_iter()
-                .flat_map_iter(|&v| [linear_sample(v); 3])
-                .collect(),
-        ),
-        Intermediate::ThreeColor(pixels) => ImageBuf::from_data(
-            pixels.width as u32,
-            pixels.height as u32,
-            pixels
-                .data
-                .par_iter()
-                .flat_map_iter(|px| px.map(linear_sample))
-                .collect(),
-        ),
-        Intermediate::FourColor(pixels) => ImageBuf::from_data(
-            pixels.width as u32,
-            pixels.height as u32,
-            pixels
-                .data
-                .par_iter()
-                .flat_map_iter(|px| [px[0], px[1], px[2]].map(linear_sample))
-                .collect(),
-        ),
+        Intermediate::Monochrome(p) => output
+            .zip(p.data.par_iter())
+            .for_each(|(out, &v)| out.fill(linear_sample(v))),
+        Intermediate::ThreeColor(p) => output
+            .zip(p.data.par_iter())
+            .for_each(|(out, &px)| out.copy_from_slice(&px.map(linear_sample))),
+        Intermediate::FourColor(p) => output.zip(p.data.par_iter()).for_each(|(out, px)| {
+            out.copy_from_slice(&[px[0], px[1], px[2]].map(linear_sample));
+        }),
     }
+    Ok(ImageBuf::from_data(width_u32, height_u32, data))
 }
 
 #[cfg(test)]
@@ -360,15 +380,18 @@ mod tests {
     }
 
     #[test]
-    fn raster_budget_fits_a_60_mp_float_tiff() {
-        let decoded_bytes = 60_000_000 * 3 * size_of::<f32>() as u64;
-        let decoder_budget = (PHOTO_MEMORY_BUDGET - decoded_bytes) / 2;
-        assert!(raster_buffers_fit(
-            (10_000, 6_000),
-            decoded_bytes,
-            decoder_budget,
-            PHOTO_MEMORY_BUDGET,
-        ));
+    #[cfg(target_pointer_width = "64")]
+    fn raster_budget_fits_large_float_tiffs() {
+        for (width, height) in [(12_000, 8_500), (15_000, 10_000)] {
+            let decoded_bytes = u64::from(width) * u64::from(height) * 3 * 4;
+            assert!(raster_buffers_fit(
+                (width, height),
+                decoded_bytes,
+                PHOTO_MEMORY_BUDGET - decoded_bytes,
+                PHOTO_MEMORY_BUDGET,
+                true,
+            ));
+        }
     }
 
     #[test]
@@ -378,20 +401,23 @@ mod tests {
         assert!(raster_buffers_fit(
             (1, 1),
             decoded_bytes,
-            decoded_bytes,
+            decoded_bytes * 2,
             conversion_bytes,
+            false,
         ));
         assert!(!raster_buffers_fit(
             (1, 1),
             decoded_bytes,
-            decoded_bytes - 1,
+            decoded_bytes * 2 - 1,
             conversion_bytes,
+            false,
         ));
         assert!(!raster_buffers_fit(
             (1, 1),
             decoded_bytes,
-            decoded_bytes,
+            decoded_bytes * 2,
             conversion_bytes - 1,
+            false,
         ));
     }
 
@@ -402,8 +428,27 @@ mod tests {
             u64::MAX,
             u64::MAX,
             u64::MAX,
+            true,
         ));
-        assert!(!raster_buffers_fit((1, 1), u64::MAX, u64::MAX, u64::MAX));
+        assert!(!raster_buffers_fit(
+            (1, 1),
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            true
+        ));
+    }
+
+    #[test]
+    fn single_strip_tiff_fits_its_decoder_budget() {
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb32F(image::Rgb32FImage::new(8, 8))
+            .write_to(&mut encoded, ImageFormat::Tiff)
+            .unwrap();
+        let bytes = encoded.into_inner();
+        let budget = bytes.capacity() as u64 + 3 * 8 * 8 * 3 * 4;
+        let photo = decode_with_budget(bytes, PhotoFormat::Tiff, budget).unwrap();
+        assert_eq!((photo.image.width, photo.image.height), (8, 8));
     }
 
     #[test]

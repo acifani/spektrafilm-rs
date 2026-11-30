@@ -42,7 +42,7 @@ Source references describe commit `9dd59b0` and rawler 0.7.2, unless the entry n
   - rawler 0.7.2 contains a file for `XtransFastDemosaic`, but the crate does not compile it, so it is not available.
   - rawler 0.8.0 (LGPL-2.1) sends 6x6 patterns to the public `XTransBilinearDemosaic`. Its public Markesteijn demosaic is not used by the develop step. Both X-Trans demosaics, PPG, and CRX still call `Instant::now`. The release needs Rust 1.89, and this workspace declares 1.85.
   - LibRaw is a public library, and the copy that was checked includes an LGPL-2.1 license. Other license options were not checked. Its native output had no woven pattern in the F12 crops.
-- **F21. Code: the shared photo loader uses rawler for RAW files.** The desktop app, the CLI, and `decode_raw_gui` use the same loader. The workspace no longer depends on `rawloader` or `imagepipe`. rawler declares LGPL-2.1.
+- **F21. Code: the RAW dependencies need cleanup and a license check.** The GUI, the CLI, and `decode_raw_gui` decode RAW with rawler alone. `rawloader` and `imagepipe` are declared but unused. rawler and rawloader declare LGPL-2.1, and imagepipe declares LGPL-3.0-only.
 
 ## Interface
 
@@ -52,7 +52,7 @@ Source references describe commit `9dd59b0` and rawler 0.7.2, unless the entry n
 
 ## Photo import and export
 
-- **F9. Measured: the desktop app retains the previous input color space when it opens a TIFF.** A TIFF opened first used the ProPhoto RGB default. The same TIFF used sRGB after a PNG or Bayer RAW file. The CLI retained its ProPhoto RGB default for TIFF and honored an explicit input color space and transfer setting. These results held before and after the shared photo loader was introduced.
+- **F9. Code: the desktop app can read a TIFF in the wrong color space.** Opening a RAW or PNG file sets the input color space to sRGB, and opening a TIFF does not reset it (`load_image_from_path` in `crates/spektrafilm-gui/src/main.rs`). The app reads a TIFF as ProPhoto RGB if it is the first file, and as sRGB after a RAW or PNG file. TIFF handling in the CLI still needs a check.
 - **F10. Code: JPEG input is not supported.** The CLI rejects JPEG, and the desktop **Open** dialog does not list it. The desktop loader decodes the sRGB curve only for PNG.
 - **F11. Code: exports carry no added photo metadata or color profile.** A search of the CLI and desktop code found nothing that copies metadata or embeds a color profile. No exported file was inspected. The CLI rounds exported values with `round_ties_even`, and the desktop **Save** path uses `round`.
 
