@@ -53,12 +53,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - id: refs
+        # Run when an approved set is committed, or when the code that checks
+        # it changed, so the f64-gated build is exercised before a merge.
         run: |
           if [ -f references/manifest.json ]; then
             echo "present=yes" >> "$GITHUB_OUTPUT"
-          else
+          elif git diff --quiet HEAD^1 HEAD -- crates/spektrafilm-refs .github/workflows/ci.yml; then
             echo "present=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=yes" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.refs.outputs.present == 'yes'
         uses: actions/cache@v4
