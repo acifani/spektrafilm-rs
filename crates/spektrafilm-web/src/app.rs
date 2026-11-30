@@ -46,7 +46,8 @@ struct OpenPhoto {
     photo: DecodedPhoto,
     /// The plain preview of `photo`.
     preview: egui::TextureHandle,
-    decode_ms: f64,
+    /// How long decoding and preparing the preview blocked the page.
+    open_ms: f64,
 }
 
 pub struct App {
@@ -117,8 +118,8 @@ impl App {
             State::Empty => "Open a PNG or TIFF photo. It stays on this computer.".into(),
             State::Reading(name) | State::Decoding(name, _) => format!("Opening {name}…"),
             State::Open(open) => format!(
-                "{}: {} × {} pixels, decoded in {:.0} ms",
-                open.name, open.photo.image.width, open.photo.image.height, open.decode_ms
+                "{}: {} × {} pixels, opened in {:.0} ms",
+                open.name, open.photo.image.width, open.photo.image.height, open.open_ms
             ),
             State::Failed(error) => error.clone(),
         }
@@ -181,7 +182,6 @@ fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>) -> State {
         Ok(photo) => photo,
         Err(error) => return State::Failed(failure(&name, &error)),
     };
-    let decode_ms = now_ms() - start;
     let preview = photo::preview(&photo, MAX_PREVIEW_SIDE);
     let preview = ctx.load_texture(
         "photo preview",
@@ -192,7 +192,7 @@ fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>) -> State {
         name,
         photo,
         preview,
-        decode_ms,
+        open_ms: now_ms() - start,
     }))
 }
 
