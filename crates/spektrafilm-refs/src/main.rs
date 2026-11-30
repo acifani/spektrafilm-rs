@@ -41,6 +41,10 @@ struct RenderArgs {
     /// Render only this case. Repeat to select several.
     #[arg(long = "case", value_name = "NAME")]
     cases: Vec<String>,
+    /// Compare the hash of each rendered file with the manifest in this
+    /// directory, and fail if one differs.
+    #[arg(long, value_name = "DIR")]
+    verify: Option<PathBuf>,
     /// Write into a non-empty output directory.
     #[arg(long)]
     force: bool,
@@ -51,6 +55,11 @@ struct CheckArgs {
     /// Directory that holds a manifest and the `.f64` reference files.
     #[arg(long, value_name = "DIR")]
     reference: PathBuf,
+    /// Directory that holds generated photo-sized files. Without it, a
+    /// photo-sized case that has no file in the reference directory is rendered
+    /// and compared by hash.
+    #[arg(long, value_name = "DIR")]
+    photo_dir: Option<PathBuf>,
     /// Data directory that holds profiles and LUTs.
     #[arg(long, default_value = "data", value_name = "DIR")]
     data_dir: PathBuf,
@@ -95,11 +104,20 @@ fn run() -> Result<ExitCode> {
 
 fn render(args: RenderArgs) -> Result<ExitCode> {
     let cases = case::select_cases(&args.cases)?;
+    let recorded = match &args.verify {
+        Some(dir) => {
+            let manifest = Manifest::read(&dir.join("manifest.json"))?;
+            manifest.validate()?;
+            Some(manifest)
+        }
+        None => None,
+    };
     let repository = repo::repository_root()?;
     repo::ensure_outside_repository(&args.out, &repository)?;
     prepare_output_directory(&args.out, args.force)?;
     let provenance = Provenance::collect(&repository)?;
 
+    let mut mismatches = Vec::new();
     let mut manifest_cases = Vec::with_capacity(cases.len());
     for spec in &cases {
         let rendered = engine::render_case(spec, &args.data_dir)?;
@@ -113,6 +131,13 @@ fn render(args: RenderArgs) -> Result<ExitCode> {
         let path = args.out.join(&file_name);
         refs_file::write(&path, &values)?;
         let hash = refs_file::hash_file(&path)?;
+        if let Some(recorded) = &recorded {
+            let mismatch = match recorded.case(spec.name) {
+                Some(entry) => recorded.hash_mismatch(entry, &hash),
+                None => Some("no recorded hash".to_string()),
+            };
+            mismatches.extend(mismatch.map(|reason| format!("{}: FAIL {reason}", spec.name)));
+        }
         let params = serde_json::value::to_raw_value(&rendered.params)
             .context("serializing runtime params")?;
 
@@ -161,7 +186,21 @@ fn render(args: RenderArgs) -> Result<ExitCode> {
         manifest.cases.len()
     );
     println!("manifest: {}", manifest_path.display());
-    Ok(ExitCode::SUCCESS)
+    if recorded.is_some() {
+        for mismatch in &mismatches {
+            println!("{mismatch}");
+        }
+        println!(
+            "verified: {} matched, {} failed",
+            cases.len() - mismatches.len(),
+            mismatches.len()
+        );
+    }
+    if mismatches.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
+    }
 }
 
 fn check(args: CheckArgs) -> Result<ExitCode> {
@@ -171,8 +210,13 @@ fn check(args: CheckArgs) -> Result<ExitCode> {
         stat_tolerance: args.stat_tolerance,
         platform_step_allowance: args.platform_step_allowance,
     };
-    let report =
-        check_set::check_reference_set(&args.reference, &args.data_dir, &selected, options)?;
+    let report = check_set::check_reference_set(
+        &args.reference,
+        args.photo_dir.as_deref(),
+        &args.data_dir,
+        &selected,
+        options,
+    )?;
     report.print();
     if report.is_success() {
         Ok(ExitCode::SUCCESS)

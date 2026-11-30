@@ -23,22 +23,49 @@ count, the full runtime params and effective seeds for every case, and a blake3
 hash of every file.
 
 A generated set is provisional: the manifest records `provisional: true` and
-`approved: false`. Provisional sets stay outside the repository. Approving a
-set means reviewing it, setting both fields in its manifest, and committing that
-directory as `references/`: `provisional: false` and `approved: true`.
+`approved: false`. Provisional sets stay outside the repository. To approve a
+set, review it and set `provisional: false` and `approved: true` in its
+manifest. Then copy the manifest and the small `.f64` files to `references/`.
 
 ## The `references/` contract
 
-The repository holds one approved set in `references/`: the `.f64` files and a
-manifest with `approved: true`. An unapproved set must not be committed.
+`references/` holds the approved manifest, which lists every case, and the
+`.f64` files for the small cases. The five photo-sized files are about 67 MB
+each, so they are not committed. The manifest records their settings and blake3
+hashes, and the recipe generates them again.
 
-Every pull request runs the `approved_references` test. It verifies the blake3
-hash of every file in the manifest, then renders and compares only the small
-cases. Photo-sized cases are hash-verified but not rendered, because a
-photo-sized f64 render is too slow to repeat for every change. A manifest case
-that this build does not know, or a small case missing from the manifest, fails
-so the set is regenerated. While no `references/manifest.json` exists, the test
-reports that it has nothing to check and passes.
+The `approved_references` test runs on every pull request that changes more
+than docs. It fails if:
+
+- the manifest is not approved, omits a case, or lists an unknown one;
+- a small file is missing or does not match its recorded hash;
+- `references/` holds any other `.f64` file;
+- a fresh render of a small case does not match its file.
+
+It does not need or render the photo-sized files. Without
+`references/manifest.json`, there is no approved set to check. A second test
+always runs. It checks that the comparison passes on a small temporary set, and
+fails after one color channel changes.
+
+## Checking photo-sized files
+
+Generate the photo-sized files and compare their hashes with the recorded ones:
+
+```bash
+cargo run --locked -p spektrafilm-refs --features precision-f64 -- \
+  render --out ../spektrafilm-photo --data-dir data --verify references \
+  --case photo_flat --case photo_gradient --case photo_hard_edge \
+  --case photo_highlight_patches --case photo_saturated_patches
+```
+
+`check --reference references` renders each photo-sized case and compares its
+hash. To check files that were already generated, add
+`--photo-dir ../spektrafilm-photo`. This checks their hashes, then compares
+them with fresh renders.
+
+Hashes compare exact f64 bytes, so they can differ between platforms even when
+the images look the same. A mismatch always fails, and the message names both
+platforms. `--platform-step-allowance` does not apply to hashes.
 
 ## Platform rule
 

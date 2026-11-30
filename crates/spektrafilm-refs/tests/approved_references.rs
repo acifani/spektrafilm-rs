@@ -1,112 +1,117 @@
 #![cfg(feature = "precision-f64")]
 
-//! Check the approved reference set committed under `references/`.
-//!
-//! Every case file is verified by hash. Only the small cases are rendered and
-//! compared; a photo-sized f64 render is too slow for every change. A manifest
-//! that lists a case this build does not know, or that leaves out a small case,
-//! fails so the set is regenerated instead of silently shrinking.
-//!
-//! Until an approved set is committed the test reports that and passes.
+//! Check the approved reference set in `references/`, and check that the same
+//! comparison catches a changed channel and a missing file.
 
-use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 use spektrafilm_refs::case;
-use spektrafilm_refs::check_set::{self, CheckOptions};
+use spektrafilm_refs::check_set::check_approved_set;
 use spektrafilm_refs::manifest::Manifest;
 use spektrafilm_refs::refs_file;
-use spektrafilm_refs::repo;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("crate is inside the repository")
+        .to_path_buf()
+}
 
 #[test]
 fn approved_references_match_the_small_cases() -> Result<()> {
-    let repository = repo::repository_root().context("finding the repository root")?;
-    let reference_dir = repository.join("references");
-    let manifest_path = reference_dir.join("manifest.json");
-    if !manifest_path.exists() {
-        println!("no approved reference set committed; skipping");
+    let reference_dir = repo_root().join("references");
+    if !reference_dir.join("manifest.json").exists() {
+        println!("no approved reference set committed; nothing to check");
         return Ok(());
     }
+    let report = check_approved_set(
+        &reference_dir,
+        &repo_root().join("data"),
+        &case::all_cases(),
+    )?;
+    report.print();
+    ensure!(
+        report.is_success(),
+        "{} approved reference case(s) differ",
+        report.failed
+    );
+    Ok(())
+}
 
-    let manifest = Manifest::read(&manifest_path)?;
-    manifest.validate()?;
-    if manifest.provisional || !manifest.approved {
-        bail!(
-            "an unapproved reference set must not be committed: \
-             references/manifest.json has provisional: {}, approved: {}",
-            manifest.provisional,
-            manifest.approved
-        );
+#[test]
+fn comparison_catches_a_changed_channel_and_a_missing_file() -> Result<()> {
+    let data_dir = repo_root().join("data");
+    let dir = std::env::temp_dir().join(format!("spektrafilm-approved-{}", std::process::id()));
+    let mut names: Vec<String> = ["flat_018", "bw_flat", "grain_flat_128_4p5"]
+        .map(String::from)
+        .to_vec();
+
+    let mut render = Command::new(env!("CARGO_BIN_EXE_spektrafilm-refs"));
+    render.arg("render").arg("--out").arg(&dir);
+    render.arg("--data-dir").arg(&data_dir);
+    for name in &names {
+        render.arg("--case").arg(name);
     }
+    let output = render.output().context("running render")?;
+    ensure!(
+        output.status.success(),
+        "render failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
-    for entry in &manifest.cases {
-        let path = reference_dir.join(&entry.file);
-        let hash =
-            refs_file::hash_file(&path).with_context(|| format!("hashing {}", path.display()))?;
-        if hash != entry.blake3 {
-            bail!(
-                "{}: reference hash mismatch: file {} != manifest {}",
-                entry.name,
-                hash,
-                entry.blake3
-            );
-        }
+    let manifest_path = dir.join("manifest.json");
+    let mut manifest = Manifest::read(&manifest_path)?;
+    manifest.provisional = false;
+    manifest.approved = true;
+    // A photo-sized case is recorded in the manifest but has no file.
+    let mut photo = manifest.case("flat_018").context("flat case")?.clone();
+    photo.name = "photo_flat".to_string();
+    photo.file = "photo_flat.f64".to_string();
+    manifest.cases.push(photo);
+    manifest.write(&manifest_path)?;
+    names.push("photo_flat".to_string());
+    let expected = case::select_cases(&names)?;
+
+    let report = check_approved_set(&dir, &data_dir, &expected)?;
+    report.print();
+    assert_eq!((report.passed, report.failed), (3, 0));
+
+    // Raise green by one 8-bit step and record the new hash, so only the pixel
+    // comparison can notice the change.
+    let flat = manifest
+        .cases
+        .iter_mut()
+        .find(|case| case.name == "flat_018")
+        .context("flat case")?;
+    let flat_path = dir.join(&flat.file);
+    let mut values = refs_file::read(&flat_path, flat.width, flat.height)?;
+    for green in values.iter_mut().skip(1).step_by(3) {
+        *green += 1.0 / 255.0;
     }
+    refs_file::write(&flat_path, &values)?;
+    flat.blake3 = refs_file::hash_file(&flat_path)?;
+    manifest.write(&manifest_path)?;
 
-    let known: BTreeSet<&str> = case::all_cases().iter().map(|case| case.name).collect();
-    for entry in &manifest.cases {
-        if !known.contains(entry.name.as_str()) {
-            bail!(
-                "{}: reference case is not in this build; regenerate the approved set",
-                entry.name
-            );
-        }
-    }
-
-    let small: Vec<case::CaseSpec> = case::all_cases()
-        .into_iter()
-        .filter(|case| case.is_small())
-        .collect();
-    let missing: Vec<&str> = small
-        .iter()
-        .filter(|case| manifest.case(case.name).is_none())
-        .map(|case| case.name)
-        .collect();
-    if !missing.is_empty() {
-        bail!(
-            "the approved reference set is missing small cases: {}",
-            missing.join(", ")
-        );
-    }
-
-    let photo_count = manifest
+    let report = check_approved_set(&dir, &data_dir, &expected)?;
+    report.print();
+    assert_eq!((report.passed, report.failed), (2, 1));
+    let flat = report
         .cases
         .iter()
-        .filter(|entry| entry.width > case::LARGE_WIDTH || entry.height > case::LARGE_HEIGHT)
-        .count();
-    println!("{photo_count} photo-sized case(s) hash-verified, not rendered");
-
-    let data_dir = repository.join("data");
-    let report = check_set::check_reference_set(
-        &reference_dir,
-        &data_dir,
-        &small,
-        CheckOptions {
-            max_8bit_step: 0,
-            stat_tolerance: None,
-            platform_step_allowance: 0,
-        },
-    )?;
-    if !report.is_success() {
-        report.print();
-        bail!(
-            "approved reference comparison failed: {} case(s) differ",
-            report.failed
-        );
-    }
-    println!(
-        "approved references: {} small case(s) passed",
-        report.passed
+        .find(|case| case.name == "flat_018")
+        .context("flat report")?;
+    assert_eq!(
+        flat.reasons,
+        ["8-bit step 1 at (0, 0, 1) exceeds allowed 0"]
     );
+
+    std::fs::remove_file(dir.join("bw_flat.f64"))?;
+    let error = check_approved_set(&dir, &data_dir, &expected).expect_err("missing file");
+    assert!(error.to_string().contains("missing: [\"bw_flat.f64\"]"));
+
+    std::fs::remove_dir_all(&dir)?;
     Ok(())
 }

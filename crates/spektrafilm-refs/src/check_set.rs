@@ -2,7 +2,8 @@
 //!
 //! A check reads and validates the manifest, verifies the blake3 hash of every
 //! compared reference file, re-renders the selected cases with the native f64
-//! CPU engine, and compares them in the mode each case declares. Every case in
+//! CPU engine, and compares them in the mode each case declares. A photo-sized
+//! case without a saved file is compared by the hash of its render. Every case in
 //! the manifest must be known to this build: an unknown name means the
 //! reference set is stale and the check fails.
 //!
@@ -12,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use spektrafilm_math::precision::to_f64;
 
 use crate::case::{self, CaseSpec};
@@ -158,12 +159,18 @@ impl CaseReport {
         );
     }
 
+    /// A case without metrics passes only when its render was compared by hash.
     fn print_plain(&self) {
         println!(
-            "{}: {} {} no comparison produced{}",
+            "{}: {} {} {}{}",
             self.name,
             status(self.passed),
             self.mode.as_str(),
+            if self.passed {
+                "render matches the recorded hash"
+            } else {
+                "no comparison produced"
+            },
             suffix(&self.reasons)
         );
     }
@@ -220,8 +227,13 @@ impl CheckReport {
 /// regenerated. Pixel cases use `options.max_8bit_step`; when the manifest
 /// platform differs from the current one, the larger of that and
 /// `options.platform_step_allowance` applies.
+///
+/// Photo-sized files are read from `photo_dir` when it is given. Without it, a
+/// photo-sized case that has no file in `reference_dir` is rendered and its
+/// hash is compared with the recorded one.
 pub fn check_reference_set(
     reference_dir: &Path,
+    photo_dir: Option<&Path>,
     data_dir: &Path,
     selected: &[CaseSpec],
     options: CheckOptions,
@@ -272,6 +284,7 @@ pub fn check_reference_set(
             spec,
             &manifest,
             reference_dir,
+            photo_dir,
             data_dir,
             &options,
             allowed_step,
@@ -298,10 +311,72 @@ pub fn check_reference_set(
     })
 }
 
+/// Check an approved set that holds files for its small cases only.
+///
+/// The manifest must be approved and list every case in `expected`, and the
+/// `.f64` files must be exactly those of the small cases. Only the small cases
+/// are rendered and compared, with no allowance.
+pub fn check_approved_set(
+    reference_dir: &Path,
+    data_dir: &Path,
+    expected: &[CaseSpec],
+) -> Result<CheckReport> {
+    let manifest = Manifest::read(&reference_dir.join("manifest.json"))?;
+    if manifest.provisional || !manifest.approved {
+        bail!(
+            "the reference set is not approved: provisional: {}, approved: {}",
+            manifest.provisional,
+            manifest.approved
+        );
+    }
+    for spec in expected {
+        if manifest.case(spec.name).is_none() {
+            bail!("the approved manifest has no case {:?}", spec.name);
+        }
+    }
+
+    let small: Vec<CaseSpec> = expected
+        .iter()
+        .filter(|spec| spec.is_small())
+        .cloned()
+        .collect();
+    let expected_files: BTreeSet<String> = small.iter().map(CaseSpec::file_name).collect();
+    let mut files = BTreeSet::new();
+    for entry in std::fs::read_dir(reference_dir)
+        .with_context(|| format!("reading {}", reference_dir.display()))?
+    {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".f64") {
+            files.insert(name);
+        }
+    }
+    if files != expected_files {
+        bail!(
+            "the approved set must hold exactly the small-case files; missing: {:?}, unexpected: {:?}",
+            expected_files.difference(&files).collect::<Vec<_>>(),
+            files.difference(&expected_files).collect::<Vec<_>>()
+        );
+    }
+
+    check_reference_set(
+        reference_dir,
+        None,
+        data_dir,
+        &small,
+        CheckOptions {
+            max_8bit_step: 0,
+            stat_tolerance: None,
+            platform_step_allowance: 0,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_one_case(
     spec: &CaseSpec,
     manifest: &Manifest,
     reference_dir: &Path,
+    photo_dir: Option<&Path>,
     data_dir: &Path,
     options: &CheckOptions,
     allowed_step: u8,
@@ -395,16 +470,26 @@ fn check_one_case(
         reasons.push("recorded runtime settings differ from current case settings".to_string());
     }
 
-    let reference_path = reference_dir.join(&entry.file);
+    let reference_path = match photo_dir {
+        Some(photo_dir) if !spec.is_small() => photo_dir.join(&entry.file),
+        _ => reference_dir.join(&entry.file),
+    };
+    if !spec.is_small() && photo_dir.is_none() && !reference_path.exists() {
+        let hash = refs_file::hash_bytes(&refs_file::encode(&candidate_values));
+        reasons.extend(manifest.hash_mismatch(entry, &hash));
+        return CaseReport {
+            name,
+            mode: spec.mode,
+            passed: reasons.is_empty(),
+            reasons,
+            pixel: None,
+            statistical: None,
+            error: None,
+            unknown: false,
+        };
+    }
     match refs_file::hash_file(&reference_path) {
-        Ok(hash) => {
-            if hash != entry.blake3 {
-                reasons.push(format!(
-                    "reference hash mismatch: file {} != manifest {}",
-                    hash, entry.blake3
-                ));
-            }
-        }
+        Ok(hash) => reasons.extend(manifest.hash_mismatch(entry, &hash)),
         Err(error) => reasons.push(format!("{error:#}")),
     }
 

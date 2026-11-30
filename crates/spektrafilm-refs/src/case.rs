@@ -33,10 +33,9 @@ pub const LARGE_HEIGHT: u32 = 128;
 
 /// Photo-sized cases repeat the color patterns over a full frame.
 ///
-/// A photo-sized f64 render is too slow to repeat for every change, so the
-/// approved-reference check hashes these files and renders only the small
-/// cases. The photo tier still proves that the same patterns hold at export
-/// scale when the set is generated.
+/// The files are about 67 MB each, so the repository records only their hashes.
+/// The per-change check skips them. The `render` and `check` commands compare
+/// them with the recorded hashes.
 pub const PHOTO_WIDTH: u32 = 2048;
 pub const PHOTO_HEIGHT: u32 = 1365;
 
@@ -151,8 +150,8 @@ impl CaseSpec {
 
     /// True when the case is no larger than the spatial-effect input.
     ///
-    /// The approved-reference check renders small cases on every change and
-    /// verifies the photo-sized files by hash only.
+    /// Files for small cases are committed and checked on every change. Only
+    /// the hashes of photo-sized files are recorded.
     pub fn is_small(&self) -> bool {
         self.width <= LARGE_WIDTH && self.height <= LARGE_HEIGHT
     }
@@ -417,9 +416,8 @@ pub fn all_cases() -> Vec<CaseSpec> {
             GRAIN_GLARE_MEAN_LIMIT,
             GRAIN_GLARE_STD_LIMIT,
         ),
-        // Photo tier: the same repeatable color patterns at export scale. These
-        // stay in the approved set so a generation covers the full frame, but
-        // the per-change check verifies them by hash instead of rendering them.
+        // Photo tier: the same repeatable color patterns at export scale. The
+        // approved manifest records their hashes; their files are not committed.
         make_photo_case(
             "photo_flat",
             GOLD_200,
