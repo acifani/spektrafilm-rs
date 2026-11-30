@@ -22,13 +22,8 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn approved_references_match_the_small_cases() -> Result<()> {
-    let reference_dir = repo_root().join("references");
-    if !reference_dir.join("manifest.json").exists() {
-        println!("no approved reference set committed; nothing to check");
-        return Ok(());
-    }
     let report = check_approved_set(
-        &reference_dir,
+        &repo_root().join("references"),
         &repo_root().join("data"),
         &case::all_cases(),
     )?;
@@ -70,6 +65,8 @@ fn comparison_catches_a_changed_channel_and_a_missing_file() -> Result<()> {
     let mut photo = manifest.case("flat_018").context("flat case")?.clone();
     photo.name = "photo_flat".to_string();
     photo.file = "photo_flat.f64".to_string();
+    photo.width = case::PHOTO_WIDTH;
+    photo.height = case::PHOTO_HEIGHT;
     manifest.cases.push(photo);
     manifest.write(&manifest_path)?;
     names.push("photo_flat".to_string());
@@ -105,8 +102,25 @@ fn comparison_catches_a_changed_channel_and_a_missing_file() -> Result<()> {
         .context("flat report")?;
     assert_eq!(
         flat.reasons,
-        ["8-bit step 1 at (0, 0, 1) exceeds allowed 0"]
+        [
+            "8-bit step 1 at (0, 0, 1) exceeds allowed 0",
+            "16-bit step 257 at (0, 0, 1) exceeds allowed 1",
+        ]
     );
+
+    // Photo-sized settings are checked even though the case is not rendered.
+    let valid = manifest.clone();
+    let grain = manifest.case("grain_flat_128_4p5").context("grain case")?;
+    let grain_params = grain.params.clone();
+    let photo = manifest.cases.last_mut().context("photo case")?;
+    photo.params = grain_params;
+    manifest.write(&manifest_path)?;
+    let error = check_approved_set(&dir, &data_dir, &expected).expect_err("changed settings");
+    assert_eq!(
+        error.to_string(),
+        "photo_flat: recorded runtime settings differ from current case settings"
+    );
+    valid.write(&manifest_path)?;
 
     std::fs::remove_file(dir.join("bw_flat.f64"))?;
     let error = check_approved_set(&dir, &data_dir, &expected).expect_err("missing file");

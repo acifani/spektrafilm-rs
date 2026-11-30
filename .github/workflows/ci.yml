@@ -98,6 +98,6 @@ jobs:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq gfortran
-      - if: (runner.os == 'Windows' || runner.os == 'macOS') && hashFiles('references/manifest.json') != ''
+      - if: runner.os != 'Linux'
         run: cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
       - run: cargo test --locked ${{ matrix.args }}

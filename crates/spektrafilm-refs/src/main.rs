@@ -6,6 +6,7 @@ use clap::{Args, Parser, Subcommand};
 use spektrafilm_math::precision::to_f64;
 use spektrafilm_refs::case;
 use spektrafilm_refs::check_set::{self, CheckOptions};
+use spektrafilm_refs::compare;
 use spektrafilm_refs::engine;
 use spektrafilm_refs::manifest::{Manifest, ManifestCase};
 use spektrafilm_refs::provenance::Provenance;
@@ -69,6 +70,9 @@ struct CheckArgs {
     /// Largest allowed 8-bit step in pixel comparisons.
     #[arg(long, default_value_t = 0)]
     max_8bit_step: u8,
+    /// Largest allowed 16-bit step in pixel comparisons.
+    #[arg(long, default_value_t = compare::MAX_16BIT_STEP)]
+    max_16bit_step: u16,
     /// Override the per-case mean/std limits for every case.
     #[arg(long, value_name = "DELTA")]
     stat_tolerance: Option<f64>,
@@ -207,6 +211,7 @@ fn check(args: CheckArgs) -> Result<ExitCode> {
     let selected = case::select_cases(&args.cases)?;
     let options = CheckOptions {
         max_8bit_step: args.max_8bit_step,
+        max_16bit_step: args.max_16bit_step,
         stat_tolerance: args.stat_tolerance,
         platform_step_allowance: args.platform_step_allowance,
     };

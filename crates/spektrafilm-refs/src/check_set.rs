@@ -14,12 +14,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_math::precision::to_f64;
 
 use crate::case::{self, CaseSpec};
 use crate::compare::{self, ChannelStats, CompareMode, ImageView, PixelReport, StatisticalReport};
 use crate::engine;
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, ManifestCase};
 use crate::provenance;
 use crate::refs_file;
 
@@ -28,6 +29,9 @@ use crate::refs_file;
 pub struct CheckOptions {
     /// Largest allowed 8-bit step in pixel comparisons.
     pub max_8bit_step: u8,
+    /// Largest allowed 16-bit step in pixel comparisons. The platform allowance
+    /// does not change it.
+    pub max_16bit_step: u16,
     /// Override the per-case mean/std limits for every case.
     pub stat_tolerance: Option<f64>,
     /// Extra 8-bit steps allowed in pixel comparisons when the reference was
@@ -118,12 +122,13 @@ impl CaseReport {
             .map(|location| location.to_string())
             .unwrap_or_else(|| "none".to_string());
         println!(
-            "{}: {} pixel max_abs={:.9e} mean_abs={:.9e} max_8bit_step={} matching={:.6} at={} step_at={}{}",
+            "{}: {} pixel max_abs={:.9e} mean_abs={:.9e} max_8bit_step={} max_16bit_step={} matching={:.6} at={} step_at={}{}",
             self.name,
             status(self.passed),
             metrics.max_abs_diff,
             metrics.mean_abs_diff,
             metrics.max_8bit_step,
+            metrics.max_16bit_step,
             metrics.matching_share,
             location,
             step_location,
@@ -184,6 +189,7 @@ pub struct CheckReport {
     pub passed: usize,
     pub failed: usize,
     pub max_8bit_step: u8,
+    pub max_16bit_step: u16,
     pub stat_limit_text: String,
 }
 
@@ -196,8 +202,8 @@ impl CheckReport {
     /// Summary line in the same form the command prints.
     pub fn summary(&self) -> String {
         format!(
-            "summary: {} passed, {} failed (max 8-bit step {}, {})",
-            self.passed, self.failed, self.max_8bit_step, self.stat_limit_text
+            "summary: {} passed, {} failed (max 8-bit step {}, max 16-bit step {}, {})",
+            self.passed, self.failed, self.max_8bit_step, self.max_16bit_step, self.stat_limit_text
         )
     }
 
@@ -307,6 +313,7 @@ pub fn check_reference_set(
         passed,
         failed,
         max_8bit_step: options.max_8bit_step,
+        max_16bit_step: options.max_16bit_step,
         stat_limit_text,
     })
 }
@@ -314,8 +321,9 @@ pub fn check_reference_set(
 /// Check an approved set that holds files for its small cases only.
 ///
 /// The manifest must be approved and list every case in `expected`, and the
-/// `.f64` files must be exactly those of the small cases. Only the small cases
-/// are rendered and compared, with no allowance.
+/// `.f64` files must be exactly those of the small cases. The recorded settings
+/// of every case must match. Only the small cases are rendered and compared,
+/// with no allowance.
 pub fn check_approved_set(
     reference_dir: &Path,
     data_dir: &Path,
@@ -330,8 +338,16 @@ pub fn check_approved_set(
         );
     }
     for spec in expected {
-        if manifest.case(spec.name).is_none() {
+        let Some(entry) = manifest.case(spec.name) else {
             bail!("the approved manifest has no case {:?}", spec.name);
+        };
+        // The comparison below checks the settings of the small cases.
+        if !spec.is_small() {
+            let pipeline = engine::build_pipeline(spec, data_dir)?;
+            let mismatches = settings_mismatches(spec, entry, &pipeline.params)?;
+            if !mismatches.is_empty() {
+                bail!("{}: {}", spec.name, mismatches.join(" | "));
+            }
         }
     }
 
@@ -365,6 +381,7 @@ pub fn check_approved_set(
         &small,
         CheckOptions {
             max_8bit_step: 0,
+            max_16bit_step: compare::MAX_16BIT_STEP,
             stat_tolerance: None,
             platform_step_allowance: 0,
         },
@@ -390,16 +407,6 @@ fn check_one_case(
         Ok(rendered) => rendered,
         Err(error) => return CaseReport::error(name, spec.mode, format!("{error:#}")),
     };
-    let current_params = match serde_json::value::to_raw_value(&rendered.params) {
-        Ok(params) => params,
-        Err(error) => {
-            return CaseReport::error(
-                name,
-                spec.mode,
-                format!("serializing runtime params: {error:#}"),
-            );
-        }
-    };
     let candidate_values: Vec<f64> = rendered
         .image
         .data
@@ -411,6 +418,113 @@ fn check_one_case(
         Err(error) => return CaseReport::error(name, spec.mode, error.to_string()),
     };
 
+    let mut reasons = match settings_mismatches(spec, entry, &rendered.params) {
+        Ok(reasons) => reasons,
+        Err(error) => return CaseReport::error(name, spec.mode, format!("{error:#}")),
+    };
+
+    let reference_path = match photo_dir {
+        Some(photo_dir) if !spec.is_small() => photo_dir.join(&entry.file),
+        _ => reference_dir.join(&entry.file),
+    };
+    if !spec.is_small() && photo_dir.is_none() && !reference_path.exists() {
+        let hash = refs_file::hash_bytes(&refs_file::encode(&candidate_values));
+        reasons.extend(manifest.hash_mismatch(entry, &hash));
+        return CaseReport {
+            name,
+            mode: spec.mode,
+            passed: reasons.is_empty(),
+            reasons,
+            pixel: None,
+            statistical: None,
+            error: None,
+            unknown: false,
+        };
+    }
+    match refs_file::hash_file(&reference_path) {
+        Ok(hash) => reasons.extend(manifest.hash_mismatch(entry, &hash)),
+        Err(error) => reasons.push(format!("{error:#}")),
+    }
+
+    let reference_values = match refs_file::read(&reference_path, entry.width, entry.height) {
+        Ok(values) => Some(values),
+        Err(error) => {
+            reasons.push(format!("{error:#}"));
+            None
+        }
+    };
+
+    let mut pixel_report = None;
+    let mut statistical_report = None;
+    if let Some(reference_values) = &reference_values {
+        let reference = match ImageView::new(entry.width, entry.height, reference_values) {
+            Ok(view) => Some(view),
+            Err(error) => {
+                reasons.push(error.to_string());
+                None
+            }
+        };
+        if let Some(reference) = reference {
+            match spec.mode {
+                CompareMode::Pixel => {
+                    match compare::compare_pixels(
+                        reference,
+                        candidate,
+                        allowed_step,
+                        options.max_16bit_step,
+                    ) {
+                        Ok(report) => {
+                            reasons.extend(report.failure_reasons());
+                            pixel_report = Some(report);
+                        }
+                        Err(error) => reasons.push(error.to_string()),
+                    }
+                }
+                CompareMode::Statistical => {
+                    if let Some(limits) = spec.stat_limits {
+                        let mean_tolerance = options.stat_tolerance.unwrap_or(limits.mean);
+                        let std_tolerance = options.stat_tolerance.unwrap_or(limits.std);
+                        match compare::compare_statistics(
+                            reference,
+                            candidate,
+                            mean_tolerance,
+                            std_tolerance,
+                        ) {
+                            Ok(report) => {
+                                reasons.extend(report.failure_reasons());
+                                statistical_report = Some(report);
+                            }
+                            Err(error) => reasons.push(error.to_string()),
+                        }
+                    } else {
+                        reasons.push("statistical case has no limits".to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    CaseReport {
+        name,
+        mode: spec.mode,
+        passed: reasons.is_empty(),
+        reasons,
+        pixel: pixel_report,
+        statistical: statistical_report,
+        error: None,
+        unknown: false,
+    }
+}
+
+/// Differences between a manifest entry and the current case. `params` are the
+/// runtime params after pipeline calibration.
+fn settings_mismatches(
+    spec: &CaseSpec,
+    entry: &ManifestCase,
+    params: &RuntimeParams,
+) -> Result<Vec<String>> {
+    let current_params =
+        serde_json::value::to_raw_value(params).context("serializing runtime params")?;
     let mut reasons = Vec::new();
     if entry.file != spec.file_name() {
         reasons.push(format!(
@@ -469,93 +583,7 @@ fn check_one_case(
     if entry.params.get() != current_params.get() {
         reasons.push("recorded runtime settings differ from current case settings".to_string());
     }
-
-    let reference_path = match photo_dir {
-        Some(photo_dir) if !spec.is_small() => photo_dir.join(&entry.file),
-        _ => reference_dir.join(&entry.file),
-    };
-    if !spec.is_small() && photo_dir.is_none() && !reference_path.exists() {
-        let hash = refs_file::hash_bytes(&refs_file::encode(&candidate_values));
-        reasons.extend(manifest.hash_mismatch(entry, &hash));
-        return CaseReport {
-            name,
-            mode: spec.mode,
-            passed: reasons.is_empty(),
-            reasons,
-            pixel: None,
-            statistical: None,
-            error: None,
-            unknown: false,
-        };
-    }
-    match refs_file::hash_file(&reference_path) {
-        Ok(hash) => reasons.extend(manifest.hash_mismatch(entry, &hash)),
-        Err(error) => reasons.push(format!("{error:#}")),
-    }
-
-    let reference_values = match refs_file::read(&reference_path, entry.width, entry.height) {
-        Ok(values) => Some(values),
-        Err(error) => {
-            reasons.push(format!("{error:#}"));
-            None
-        }
-    };
-
-    let mut pixel_report = None;
-    let mut statistical_report = None;
-    if let Some(reference_values) = &reference_values {
-        let reference = match ImageView::new(entry.width, entry.height, reference_values) {
-            Ok(view) => Some(view),
-            Err(error) => {
-                reasons.push(error.to_string());
-                None
-            }
-        };
-        if let Some(reference) = reference {
-            match spec.mode {
-                CompareMode::Pixel => {
-                    match compare::compare_pixels(reference, candidate, allowed_step) {
-                        Ok(report) => {
-                            reasons.extend(report.failure_reasons());
-                            pixel_report = Some(report);
-                        }
-                        Err(error) => reasons.push(error.to_string()),
-                    }
-                }
-                CompareMode::Statistical => {
-                    if let Some(limits) = spec.stat_limits {
-                        let mean_tolerance = options.stat_tolerance.unwrap_or(limits.mean);
-                        let std_tolerance = options.stat_tolerance.unwrap_or(limits.std);
-                        match compare::compare_statistics(
-                            reference,
-                            candidate,
-                            mean_tolerance,
-                            std_tolerance,
-                        ) {
-                            Ok(report) => {
-                                reasons.extend(report.failure_reasons());
-                                statistical_report = Some(report);
-                            }
-                            Err(error) => reasons.push(error.to_string()),
-                        }
-                    } else {
-                        reasons.push("statistical case has no limits".to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    CaseReport {
-        name,
-        mode: spec.mode,
-        passed: reasons.is_empty(),
-        reasons,
-        pixel: pixel_report,
-        statistical: statistical_report,
-        error: None,
-        unknown: false,
-    }
+    Ok(reasons)
 }
 
 /// Allowed pixel step for a reference generated on `manifest_platform`.
@@ -599,6 +627,7 @@ mod tests {
     fn options(max_8bit_step: u8, platform_step_allowance: u8) -> CheckOptions {
         CheckOptions {
             max_8bit_step,
+            max_16bit_step: compare::MAX_16BIT_STEP,
             stat_tolerance: None,
             platform_step_allowance,
         }

@@ -4,8 +4,8 @@
 //!
 //! * [`CompareMode::Pixel`] compares repeatable effects channel by channel. It
 //!   reports the largest f64 difference, the mean absolute difference, the
-//!   largest 8-bit step, the share of matching 8-bit values, and where the
-//!   largest difference is.
+//!   largest 8-bit and 16-bit steps, the share of matching 8-bit values, and
+//!   where the largest differences are.
 //! * [`CompareMode::Statistical`] compares the distribution of random effects.
 //!   It reports the mean, standard deviation, and p01/p50/p99 of every channel
 //!   in 8-bit units. The pass/fail limit uses only the mean and standard
@@ -25,6 +25,10 @@
 //! return an error instead of panicking.
 
 use serde::{Deserialize, Serialize};
+
+/// Largest difference, in 16-bit levels, between a 16-bit export and its f64
+/// reference.
+pub const MAX_16BIT_STEP: u16 = 1;
 
 /// How a case is compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +173,8 @@ pub struct PixelMetrics {
     pub mean_abs_diff: f64,
     /// Largest difference between 8-bit quantized channel values.
     pub max_8bit_step: u8,
+    /// Largest difference between 16-bit quantized channel values.
+    pub max_16bit_step: u16,
     /// Share of finite channel pairs with equal 8-bit values.
     pub matching_share: f64,
 }
@@ -183,9 +189,12 @@ pub struct PixelReport {
     pub max_location: Option<PixelLocation>,
     /// Location of `metrics.max_8bit_step`. Ties keep the first row-major value.
     pub max_8bit_step_location: Option<PixelLocation>,
+    /// Location of `metrics.max_16bit_step`. Ties keep the first row-major value.
+    pub max_16bit_step_location: Option<PixelLocation>,
     pub reference_non_finite: NonFiniteSummary,
     pub candidate_non_finite: NonFiniteSummary,
     pub max_8bit_step_allowed: u8,
+    pub max_16bit_step_allowed: u16,
     pub passed: bool,
 }
 
@@ -225,6 +234,16 @@ impl PixelReport {
             reasons.push(format!(
                 "8-bit step {}{location} exceeds allowed {}",
                 self.metrics.max_8bit_step, self.max_8bit_step_allowed
+            ));
+        }
+        if self.metrics.max_16bit_step > self.max_16bit_step_allowed {
+            let location = self
+                .max_16bit_step_location
+                .map(|l| format!(" at {l}"))
+                .unwrap_or_default();
+            reasons.push(format!(
+                "16-bit step {}{location} exceeds allowed {}",
+                self.metrics.max_16bit_step, self.max_16bit_step_allowed
             ));
         }
         reasons
@@ -376,12 +395,13 @@ impl StatisticalReport {
 
 /// Compare two images channel by channel.
 ///
-/// Passes when there are no non-finite values and the largest 8-bit step is at
-/// most `max_8bit_step_allowed`.
+/// Passes when there are no non-finite values and the largest 8-bit and 16-bit
+/// steps are within their limits.
 pub fn compare_pixels(
     reference: ImageView<'_>,
     candidate: ImageView<'_>,
     max_8bit_step_allowed: u8,
+    max_16bit_step_allowed: u16,
 ) -> Result<PixelReport, CompareError> {
     check_same_size(reference, candidate)?;
 
@@ -396,6 +416,8 @@ pub fn compare_pixels(
     let mut max_location = None;
     let mut max_8bit_step = 0u8;
     let mut max_8bit_step_location = None;
+    let mut max_16bit_step = 0u16;
+    let mut max_16bit_step_location = None;
 
     for index in 0..reference.data.len() {
         let reference_value = reference.data[index];
@@ -436,6 +458,12 @@ pub fn compare_pixels(
         if step == 0 {
             matching += 1;
         }
+
+        let step = quantize_16bit(reference_value).abs_diff(quantize_16bit(candidate_value));
+        if step > max_16bit_step {
+            max_16bit_step = step;
+            max_16bit_step_location = Some(location);
+        }
     }
 
     let metrics = PixelMetrics {
@@ -446,6 +474,7 @@ pub fn compare_pixels(
             sum_abs_diff / finite_pairs as f64
         },
         max_8bit_step,
+        max_16bit_step,
         matching_share: if finite_pairs == 0 {
             0.0
         } else {
@@ -454,7 +483,8 @@ pub fn compare_pixels(
     };
     let passed = reference_non_finite.count == 0
         && candidate_non_finite.count == 0
-        && metrics.max_8bit_step <= max_8bit_step_allowed;
+        && metrics.max_8bit_step <= max_8bit_step_allowed
+        && metrics.max_16bit_step <= max_16bit_step_allowed;
 
     Ok(PixelReport {
         width,
@@ -462,9 +492,11 @@ pub fn compare_pixels(
         metrics,
         max_location,
         max_8bit_step_location,
+        max_16bit_step_location,
         reference_non_finite,
         candidate_non_finite,
         max_8bit_step_allowed,
+        max_16bit_step_allowed,
         passed,
     })
 }
@@ -602,6 +634,11 @@ fn location_for(index: usize, width: u32) -> PixelLocation {
 
 fn quantize_8bit(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+}
+
+/// The rounding of the native 16-bit TIFF export.
+fn quantize_16bit(value: f64) -> u16 {
+    (value.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16
 }
 
 fn channel_stats(values: &mut [f64]) -> ChannelStats {
@@ -836,8 +873,8 @@ mod tests {
     fn exact_match_passes_with_zero_metrics() {
         let reference = image(4, 3, 0.42);
         let candidate = reference.clone();
-        let report =
-            compare_pixels(view(4, 3, &reference), view(4, 3, &candidate), 0).expect("same size");
+        let report = compare_pixels(view(4, 3, &reference), view(4, 3, &candidate), 0, u16::MAX)
+            .expect("same size");
 
         assert!(report.passed);
         assert_eq!(report.metrics.max_abs_diff, 0.0);
@@ -855,8 +892,8 @@ mod tests {
         let mut candidate = reference.clone();
         let index = (4 + 2) * 3; // x = 2, y = 1, channel = 0
         candidate[index] = 0.26;
-        let report =
-            compare_pixels(view(4, 2, &reference), view(4, 2, &candidate), 0).expect("same size");
+        let report = compare_pixels(view(4, 2, &reference), view(4, 2, &candidate), 0, u16::MAX)
+            .expect("same size");
 
         assert!(!report.passed);
         assert_eq!(
@@ -883,8 +920,8 @@ mod tests {
     fn known_metrics_are_reported() {
         let reference = vec![0.0, 0.5, 1.0, 0.25, 0.75, 0.125];
         let candidate = vec![0.0, 0.5, 1.0, 0.25, 0.75, 0.375];
-        let report =
-            compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 0).expect("same size");
+        let report = compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 0, u16::MAX)
+            .expect("same size");
 
         assert_eq!(
             report.max_location,
@@ -904,8 +941,8 @@ mod tests {
     fn sub_step_difference_keeps_every_value_matching() {
         let reference = image(1, 1, 0.5);
         let candidate = image(1, 1, 0.5 + 0.0005);
-        let report =
-            compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 0).expect("same size");
+        let report = compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 0, u16::MAX)
+            .expect("same size");
 
         assert!(report.passed);
         assert!(report.metrics.max_abs_diff > 0.0);
@@ -914,15 +951,51 @@ mod tests {
     }
 
     #[test]
+    fn two_16bit_levels_fail_when_8bit_values_match() {
+        let reference = image(1, 1, 1000.0 / 65535.0);
+        let compare = |level: f64| {
+            let candidate = image(1, 1, level / 65535.0);
+            compare_pixels(
+                view(1, 1, &reference),
+                view(1, 1, &candidate),
+                0,
+                MAX_16BIT_STEP,
+            )
+            .expect("same size")
+        };
+
+        let one = compare(1001.0);
+        assert_eq!(one.metrics.max_16bit_step, 1);
+        assert!(one.passed);
+
+        let two = compare(1002.0);
+        assert_eq!(two.metrics.max_8bit_step, 0);
+        assert_eq!(two.metrics.max_16bit_step, 2);
+        assert!(!two.passed);
+        assert_eq!(
+            two.failure_reasons(),
+            ["16-bit step 2 at (0, 0, 0) exceeds allowed 1"]
+        );
+    }
+
+    #[test]
+    fn sixteen_bit_quantization_matches_the_tiff_export() {
+        assert_eq!(quantize_16bit(0.5), 32768); // 32767.5 rounds to even
+        assert_eq!(quantize_16bit(32766.5 / 65535.0), 32766);
+        assert_eq!(quantize_16bit(-1.0), 0);
+        assert_eq!(quantize_16bit(2.0), 65535);
+    }
+
+    #[test]
     fn allowed_step_is_inclusive() {
         let reference = image(1, 1, 0.25);
         let candidate = image(1, 1, 0.26); // two 8-bit steps
-        let failing =
-            compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 1).expect("same size");
+        let failing = compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 1, u16::MAX)
+            .expect("same size");
         assert!(!failing.passed);
 
-        let passing =
-            compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 2).expect("same size");
+        let passing = compare_pixels(view(1, 1, &reference), view(1, 1, &candidate), 2, u16::MAX)
+            .expect("same size");
         assert!(passing.passed);
     }
 
@@ -931,8 +1004,13 @@ mod tests {
         let mut reference = image(2, 1, 0.5);
         reference[1] = f64::NAN;
         let candidate = image(2, 1, 0.5);
-        let report =
-            compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 255).expect("same size");
+        let report = compare_pixels(
+            view(2, 1, &reference),
+            view(2, 1, &candidate),
+            255,
+            u16::MAX,
+        )
+        .expect("same size");
 
         assert!(!report.passed);
         assert_eq!(report.reference_non_finite.count, 1);
@@ -952,8 +1030,13 @@ mod tests {
         let reference = image(2, 1, 0.5);
         let mut candidate = reference.clone();
         candidate[5] = f64::INFINITY;
-        let report =
-            compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 255).expect("same size");
+        let report = compare_pixels(
+            view(2, 1, &reference),
+            view(2, 1, &candidate),
+            255,
+            u16::MAX,
+        )
+        .expect("same size");
 
         assert!(!report.passed);
         assert_eq!(report.candidate_non_finite.count, 1);
@@ -971,7 +1054,7 @@ mod tests {
     fn different_sizes_return_an_error() {
         let reference = image(2, 1, 0.5);
         let candidate = image(1, 2, 0.5);
-        let error = compare_pixels(view(2, 1, &reference), view(1, 2, &candidate), 0)
+        let error = compare_pixels(view(2, 1, &reference), view(1, 2, &candidate), 0, u16::MAX)
             .expect_err("size mismatch");
 
         assert_eq!(
@@ -1003,8 +1086,8 @@ mod tests {
         let mut candidate = reference.clone();
         candidate[0] += 0.0019; // larger f64 difference, no 8-bit step
         candidate[3] += 0.0018; // smaller f64 difference, crosses an 8-bit boundary
-        let report =
-            compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 0).expect("same size");
+        let report = compare_pixels(view(2, 1, &reference), view(2, 1, &candidate), 0, u16::MAX)
+            .expect("same size");
 
         assert_eq!(report.metrics.max_8bit_step, 1);
         assert_eq!(
