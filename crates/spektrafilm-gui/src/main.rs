@@ -2195,3 +2195,174 @@ fn tag_metal_layer_srgb<H: raw_window_handle::HasWindowHandle>(h: &H) -> Result<
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod photo_loading_tests {
+    use super::*;
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use spektrafilm_gpu::cpu_backend::CpuBackend;
+    use std::sync::atomic::AtomicUsize;
+
+    fn app() -> App {
+        App {
+            backend: Arc::new(CpuBackend),
+            data_dir: PathBuf::new(),
+            films: vec![],
+            papers: vec![],
+            film_name: String::new(),
+            print_name: String::new(),
+            film_dev_times: vec![],
+            print_dev_times: vec![],
+            params: RuntimeParams::default(),
+            image_path: None,
+            image: None,
+            output_image: None,
+            output_tex: None,
+            pipeline_cache_key: None,
+            pipeline_cache: None,
+            last_render_ms: 0.0,
+            last_pipeline_build_ms: 0.0,
+            last_input_clone_ms: 0.0,
+            last_scale_ms: 0.0,
+            last_preview_ms: 0.0,
+            last_worker_total_ms: 0.0,
+            status: String::new(),
+            dirty: false,
+            pending_dirty: false,
+            dirty_since: None,
+            zoom: 1.0,
+            pan: egui::Vec2::ZERO,
+            #[cfg(target_os = "macos")]
+            metal_colorspace_tagged: false,
+            render_job: None,
+            export_job: None,
+        }
+    }
+
+    struct Fixtures(PathBuf);
+
+    impl Fixtures {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "spektrafilm-photo-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).unwrap();
+            let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(2, 2, Rgb([64, 128, 192])));
+            image
+                .save_with_format(path.join("input.tif"), ImageFormat::Tiff)
+                .unwrap();
+            image
+                .save_with_format(path.join("input.png"), ImageFormat::Png)
+                .unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixtures {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn png_loads_as_linear_srgb() {
+        let fixtures = Fixtures::new();
+        let mut app = app();
+        app.load_image_from_path(&fixtures.0.join("input.png"));
+        assert!(app.image.is_some(), "{}", app.status);
+        assert_eq!(app.params.io.input_color_space, "sRGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        let pixel = &app.image.as_ref().unwrap().data[..3];
+        for (actual, expected) in pixel.iter().zip([0.05126946, 0.2158605, 0.5271151]) {
+            assert!((to_f32(*actual) - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn raw_file_loads_as_linear_srgb() {
+        let mut app = app();
+        let raw = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/flat-bayer.dng"
+        ));
+        app.load_image_from_path(raw);
+        assert_eq!(app.image_path.as_deref(), Some(raw), "{}", app.status);
+        assert_eq!(app.params.io.input_color_space, "sRGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        let image = app.image.as_ref().unwrap();
+        assert_eq!((image.width, image.height), (32, 32));
+        for channel in image.get(16, 16) {
+            assert!((to_f32(channel) - 0.500_008).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn unprofiled_tiff_has_same_linear_prophoto_color_after_raw_file() {
+        let fixtures = Fixtures::new();
+        let mut app = app();
+        let tiff = fixtures.0.join("input.tif");
+        app.load_image_from_path(&tiff);
+        assert_eq!(
+            app.image_path.as_deref(),
+            Some(tiff.as_path()),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.params.io.input_color_space, "ProPhoto RGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        let first = app.image.as_ref().unwrap().data.clone();
+
+        let raw = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/flat-bayer.dng"
+        ));
+        app.load_image_from_path(raw);
+        assert_eq!(app.image_path.as_deref(), Some(raw), "{}", app.status);
+        assert_eq!(app.params.io.input_color_space, "sRGB");
+        app.load_image_from_path(&tiff);
+        assert_eq!(
+            app.image_path.as_deref(),
+            Some(tiff.as_path()),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.params.io.input_color_space, "ProPhoto RGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        assert_eq!(app.image.as_ref().unwrap().data, first);
+    }
+
+    #[test]
+    fn unprofiled_tiff_has_same_linear_prophoto_color_after_png() {
+        let fixtures = Fixtures::new();
+        let mut app = app();
+        let tiff = fixtures.0.join("input.tif");
+        app.load_image_from_path(&tiff);
+        assert!(app.image.is_some(), "{}", app.status);
+        assert_eq!(app.params.io.input_color_space, "ProPhoto RGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        let first = app.image.as_ref().unwrap().data.clone();
+        for (actual, expected) in
+            first[..3]
+                .iter()
+                .zip([64.0 / 255.0, 128.0 / 255.0, 192.0 / 255.0])
+        {
+            assert!((to_f32(*actual) - expected).abs() < 1e-6);
+        }
+
+        app.load_image_from_path(&fixtures.0.join("input.png"));
+        assert_eq!(app.params.io.input_color_space, "sRGB");
+        app.load_image_from_path(&tiff);
+        assert_eq!(
+            app.image_path.as_deref(),
+            Some(tiff.as_path()),
+            "{}",
+            app.status
+        );
+        assert_eq!(app.params.io.input_color_space, "ProPhoto RGB");
+        assert!(!app.params.io.input_cctf_decoding);
+        assert_eq!(app.image.as_ref().unwrap().data, first);
+    }
+}
