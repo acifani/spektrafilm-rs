@@ -26,7 +26,7 @@ impl Provenance {
             git_commit: git_output(repository, &["rev-parse", "HEAD"])?,
             git_dirty: !git_output(repository, &["status", "--porcelain"])?.is_empty(),
             rustc: rustc_version(),
-            platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            platform: platform(),
             build_profile: if cfg!(debug_assertions) {
                 "debug".to_string()
             } else {
@@ -35,6 +35,15 @@ impl Provenance {
             thread_count: rayon::current_num_threads(),
         })
     }
+}
+
+/// Platform string recorded in the manifest: `OS-ARCH`, for example
+/// `linux-x86_64`.
+///
+/// A check compares this string with the current process to decide whether
+/// pixel differences can come from cross-platform floating point.
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn git_output(repository: &Path, args: &[&str]) -> Result<String> {

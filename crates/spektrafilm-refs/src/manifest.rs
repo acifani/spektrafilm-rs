@@ -3,7 +3,7 @@
 //! The manifest records what produced the reference files: the commit, the
 //! platform, the build profile, the full runtime params for every case, and the
 //! hash of every file. It also states whether the references are approved.
-//! Generated reference sets are always provisional in this ticket.
+//! Generated reference sets start provisional.
 //!
 //! `GrainParams` and `GlareParams` omit their seed from the runtime params when
 //! it has the default value (grain 0, glare 42). The manifest records the
