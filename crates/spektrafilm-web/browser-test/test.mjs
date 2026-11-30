@@ -58,6 +58,9 @@ async function openContext(prepare) {
     requests.push({ url: request.url(), method: request.method(), body: request.postDataBuffer() }),
   );
   const page = await context.newPage();
+  // Playwright intercepts the file picker only while something listens for it.
+  // With a listener that comes and goes, Chrome sometimes cancels the picker.
+  page.on("filechooser", () => {});
   page.on("websocket", (socket) => requests.push({ url: socket.url(), method: "WebSocket" }));
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
