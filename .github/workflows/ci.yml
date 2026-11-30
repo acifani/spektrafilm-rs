@@ -47,6 +47,35 @@ jobs:
           cargo fmt --all -- --check
           cargo test --locked --workspace
 
+  references:
+    name: Approved references
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - id: refs
+        run: |
+          if [ -f references/manifest.json ]; then
+            echo "present=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=no" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.refs.outputs.present == 'yes'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-haswell-
+      - if: steps.refs.outputs.present == 'yes'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran
+          cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
+      - if: steps.refs.outputs.present != 'yes'
+        run: echo "no approved references yet"
+
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
     name: ${{ matrix.name }}
@@ -72,4 +101,6 @@ jobs:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - if: (runner.os == 'Windows' || runner.os == 'macOS') && hashFiles('references/manifest.json') != ''
+        run: cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
       - run: cargo test --locked ${{ matrix.args }}
