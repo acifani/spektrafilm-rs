@@ -61,14 +61,6 @@ async function openContext(prepare) {
   page.on("websocket", (socket) => requests.push({ url: socket.url(), method: "WebSocket" }));
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
-  await page.addInitScript(() => {
-    window.log = [];
-    for (const type of ["pointerdown", "pointerup"]) {
-      addEventListener(type, (e) => log.push([type, Math.round(e.timeStamp), Math.round(performance.now()), e.target.id]), true);
-    }
-    addEventListener("click", (e) => log.push(["click", Math.round(performance.now()), e.target.id, navigator.userActivation.isActive]), true);
-    addEventListener("cancel", (e) => log.push(["cancel", Math.round(performance.now()), e.target.id]), true);
-  });
   if (prepare) await page.addInitScript(prepare);
   return { context, page, requests, errors };
 }
@@ -286,35 +278,8 @@ try {
   const requestsAtStart = requests.length;
   assert.ok(requestsAtStart > 0);
 
-  for (const persistent of [false, true]) {
-    for (let i = 0; i < 10; i++) {
-      const c = await openContext();
-      let chosen = 0;
-      if (persistent) c.page.on("filechooser", () => chosen++);
-      await c.page.goto(origin);
-      await c.page.locator("#status", { hasText: "Open a PNG or TIFF photo" }).waitFor({ state: "attached" });
-      c.page.setDefaultTimeout(5000);
-      let step = "png";
-      try {
-        await openFile(c.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
-        await expectColors(c.page, "png", PNG_COLORS);
-        step = "tiff";
-        await openFile(c.page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
-        await expectColors(c.page, "tiff", TIFF_COLORS);
-        step = "damaged";
-        await openFile(c.page, "damaged.png", pngPhoto.subarray(0, pngPhoto.length / 2), "Could not open damaged.png");
-        step = "png again";
-        await openFile(c.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
-        console.log("DIAG", persistent, i, "ok");
-      } catch (error) {
-        console.log("DIAG", persistent, i, "FAILED at", step, String(error).split("\n")[0], "chosen", chosen,
-          "errors", JSON.stringify(c.errors), "log", JSON.stringify(await c.page.evaluate(() => log)),
-          "status", await c.page.locator("#status").textContent(), "message", await c.page.locator("#message").getAttribute("hidden"));
-      }
-      await c.context.close();
-    }
-  }
-  process.exit(1);
+  await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+  await expectColors(page, "png", PNG_COLORS);
   await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
   await expectColors(page, "tiff", TIFF_COLORS);
 
