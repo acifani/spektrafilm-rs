@@ -1,11 +1,10 @@
-//! Native f64 rendering of the engine cases.
+//! f64 rendering of the engine cases.
 //!
 //! Rendering uses `CpuBackend` directly. It never calls `select_backend`, so a
 //! reference can not silently come from a GPU backend.
 
-use std::path::Path;
-
 use anyhow::{Context, Result, anyhow, bail};
+use spektrafilm_core::data_source::DataSource;
 use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_core::pipeline::Pipeline;
 use spektrafilm_core::profile;
@@ -23,18 +22,18 @@ pub struct RenderedCase {
 
 /// Build the pipeline for one case. Its `params` are the full runtime params
 /// after calibration, so they can be checked without rendering.
-pub fn build_pipeline(case: &CaseSpec, data_dir: &Path) -> Result<Pipeline> {
-    let film = profile::load_profile_by_name(data_dir, case.film)
+pub fn build_pipeline<D: DataSource + ?Sized>(case: &CaseSpec, data: &D) -> Result<Pipeline> {
+    let film = profile::load_profile_by_name(data, case.film)
         .with_context(|| format!("loading film profile {:?} for {}", case.film, case.name))?;
-    let print = profile::load_profile_by_name(data_dir, case.print)
+    let print = profile::load_profile_by_name(data, case.print)
         .with_context(|| format!("loading print profile {:?} for {}", case.print, case.name))?;
-    Pipeline::new_with_spectral(film, print, case.params.clone(), data_dir)
+    Pipeline::new_with_spectral(film, print, case.params.clone(), data)
         .map_err(|error| anyhow!("building pipeline for {}: {error}", case.name))
 }
 
-/// Render one case with the native f64 CPU pipeline.
-pub fn render_case(case: &CaseSpec, data_dir: &Path) -> Result<RenderedCase> {
-    let pipeline = build_pipeline(case, data_dir)?;
+/// Render one case with the f64 CPU pipeline.
+pub fn render_case<D: DataSource + ?Sized>(case: &CaseSpec, data: &D) -> Result<RenderedCase> {
+    let pipeline = build_pipeline(case, data)?;
 
     let backend = CpuBackend;
     let image = pipeline.process(input_image(case), &backend);

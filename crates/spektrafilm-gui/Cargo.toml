@@ -18,7 +18,7 @@ precision-f64 = [
 
 [dependencies]
 spektrafilm-core.workspace = true
-spektrafilm-gpu.workspace = true
+spektrafilm-gpu = { workspace = true, features = ["wgpu-backend"] }
 spektrafilm-math.workspace = true
 spektrafilm-photo.workspace = true
 eframe.workspace = true

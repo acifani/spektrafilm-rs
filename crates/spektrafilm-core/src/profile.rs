@@ -5,6 +5,10 @@
 use serde::Deserialize;
 use std::path::Path;
 
+use spektrafilm_math::spectral::N_WAVELENGTHS;
+
+use crate::data_source::DataSource;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
     pub metadata: ProfileMetadata,
@@ -345,12 +349,16 @@ impl Profile {
 
 /// Load a profile from a JSON file on disk.
 pub fn load_profile(path: &Path) -> Result<Profile, ProfileError> {
-    let file =
-        std::fs::File::open(path).map_err(|e| ProfileError::Io(path.display().to_string(), e))?;
-    let reader = std::io::BufReader::new(file);
-    let mut profile: Profile = serde_json::from_reader(reader)
-        .map_err(|e| ProfileError::Parse(path.display().to_string(), e))?;
-    validate_profile(&profile)?;
+    let name = path.display().to_string();
+    let bytes = std::fs::read(path).map_err(|e| ProfileError::Io(name.clone(), e))?;
+    parse_profile(&name, &bytes)
+}
+
+/// Parse and check a profile. Errors include `name`.
+fn parse_profile(name: &str, bytes: &[u8]) -> Result<Profile, ProfileError> {
+    let mut profile: Profile =
+        serde_json::from_slice(bytes).map_err(|e| ProfileError::Parse(name.into(), e))?;
+    validate_profile(&profile).map_err(|e| ProfileError::Validation(name.into(), e))?;
     // Resolve the default base+fog column so the field is usable straight
     // after load. `resolve_for_render` re-selects it for B&W development-time
     // families when a specific time is requested.
@@ -359,10 +367,16 @@ pub fn load_profile(path: &Path) -> Result<Profile, ProfileError> {
     Ok(profile)
 }
 
-/// Load a profile by stock name from a data directory.
-pub fn load_profile_by_name(data_dir: &Path, stock: &str) -> Result<Profile, ProfileError> {
-    let path = data_dir.join("profiles").join(format!("{stock}.json"));
-    load_profile(&path)
+/// Load a profile by stock name from a data directory or from files in memory.
+pub fn load_profile_by_name<D: DataSource + ?Sized>(
+    data: &D,
+    stock: &str,
+) -> Result<Profile, ProfileError> {
+    let name = format!("profiles/{stock}.json");
+    let bytes = data
+        .read(&name)
+        .map_err(|e| ProfileError::Io(name.clone(), e))?;
+    parse_profile(&name, &bytes)
 }
 
 /// Index into a development-time family: nearest entry to `requested` by
@@ -476,43 +490,57 @@ pub fn resolve_for_render(mut profile: Profile, development_time: Option<f64>) -
     profile
 }
 
-fn validate_profile(profile: &Profile) -> Result<(), ProfileError> {
+fn validate_profile(profile: &Profile) -> Result<(), String> {
     let data = &profile.data;
     if data.log_exposure.is_empty() {
-        return Err(ProfileError::Validation("log_exposure is empty".into()));
+        return Err("log_exposure is empty".into());
     }
     if data.density_curves.len() != data.log_exposure.len() {
-        return Err(ProfileError::Validation(
-            "density_curves length must match log_exposure length".into(),
+        return Err("density_curves length must match log_exposure length".into());
+    }
+    // The engine would treat a missing row as zero or leave out its wavelength.
+    if data.log_sensitivity.len() != N_WAVELENGTHS
+        || data.channel_density.len() != N_WAVELENGTHS
+        || data.base_density_rows.len() != N_WAVELENGTHS
+    {
+        return Err(format!(
+            "log_sensitivity, channel_density, and base_density must each have {N_WAVELENGTHS} rows"
         ));
     }
-    if profile.is_bw() {
+    if !profile.is_bw() {
+        let curves = [
+            &data.log_sensitivity,
+            &data.channel_density,
+            &data.density_curves,
+        ];
+        if curves.into_iter().flatten().any(|r| r.len() != 3) {
+            return Err(
+                "log_sensitivity, channel_density, and density_curves must have 3 channels".into(),
+            );
+        }
+    } else {
         // B&W: one sensitivity/dye channel; density-curve columns index the
         // development-time family (validated against its length when present).
         if data.log_sensitivity.iter().any(|r| r.len() != 1) {
-            return Err(ProfileError::Validation(
-                "bw profile log_sensitivity must have exactly 1 channel".into(),
-            ));
+            return Err("bw profile log_sensitivity must have exactly 1 channel".into());
         }
         if data.channel_density.iter().any(|r| r.len() != 1) {
-            return Err(ProfileError::Validation(
-                "bw profile channel_density must have exactly 1 channel".into(),
-            ));
+            return Err("bw profile channel_density must have exactly 1 channel".into());
         }
         let n_times = data.development_time.len().max(1);
         if data.density_curves.iter().any(|r| r.len() != n_times) {
-            return Err(ProfileError::Validation(
+            return Err(
                 "bw profile density_curves columns must match development_time length".into(),
-            ));
+            );
         }
         if data
             .base_density_rows
             .iter()
             .any(|r| r.len() != 1 && r.len() != n_times)
         {
-            return Err(ProfileError::Validation(
+            return Err(
                 "bw profile base_density columns must be 1 or match development_time".into(),
-            ));
+            );
         }
     }
     Ok(())
@@ -524,8 +552,8 @@ pub enum ProfileError {
     Io(String, std::io::Error),
     #[error("parsing profile {0}: {1}")]
     Parse(String, serde_json::Error),
-    #[error("invalid profile: {0}")]
-    Validation(String),
+    #[error("invalid profile {0}: {1}")]
+    Validation(String, String),
 }
 
 #[cfg(test)]

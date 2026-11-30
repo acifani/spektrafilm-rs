@@ -73,6 +73,30 @@ jobs:
           sudo apt-get install -yq gfortran
           cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
 
+  wasm:
+    name: WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.code
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: wasm-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-
+      - if: steps.check.outputs.code
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release --target wasm32-unknown-unknown -p spektrafilm-core --features precision-f64
+
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
     name: ${{ matrix.name }}

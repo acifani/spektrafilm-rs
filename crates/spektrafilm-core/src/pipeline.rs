@@ -5,11 +5,9 @@
 ///   2. Process virtual gray card through filming to get midgray spectral density
 ///   3. Compute print exposure normalization factor from midgray spectral density
 ///   4. Pass all calibration data to the pipeline stages
-use std::path::Path;
-use std::time::Instant;
-
 use spektrafilm_gpu::ComputeBackend;
 use spektrafilm_math::image::ImageBuf;
+use spektrafilm_math::platform::StageTimer;
 use spektrafilm_math::spectral::TcLut;
 
 /// Diagnostic helper: when env var `$var` is set, dump the image's f64
@@ -36,16 +34,7 @@ fn dump_if_env(var: &str, image: &ImageBuf) {
     }
 }
 
-fn stage_timings_enabled() -> bool {
-    std::env::var_os("SPEKTRAFILM_STAGE_TIMINGS").is_some()
-}
-
-fn print_stage_timing(enabled: bool, stage: &str, start: Instant) {
-    if enabled {
-        eprintln!("stage {stage}: {} ms", start.elapsed().as_millis());
-    }
-}
-
+use crate::data_source::DataSource;
 use crate::enlarger;
 use crate::params::RuntimeParams;
 use crate::profile::Profile;
@@ -185,11 +174,14 @@ impl Pipeline {
     }
 
     /// Create pipeline with full Hanatos2025 spectral upsampling and calibration.
-    pub fn new_with_spectral(
+    ///
+    /// `data` holds the data files: a directory path, or files in memory. If a
+    /// file that these settings need is missing or damaged, the error names it.
+    pub fn new_with_spectral<D: DataSource + ?Sized>(
         film: Profile,
         print: Profile,
         mut params: RuntimeParams,
-        data_dir: &Path,
+        data: &D,
     ) -> Result<Self, String> {
         // B&W profiles: collapse the development-time family to the selected
         // time and broadcast the single channel onto the 3-channel engine
@@ -212,7 +204,7 @@ impl Pipeline {
         // f32 here costs ~4e-8 precision through the `10^(-cc/100)` step.
         let mut neutral_cmy_f64: Option<[f64; 3]> = None;
         if params.settings.neutral_print_filters_from_database {
-            let db = crate::neutral_filters::NeutralFilters::load(data_dir);
+            let db = crate::neutral_filters::NeutralFilters::load(data)?;
             let print_stock = print.info.stock.as_deref().unwrap_or("");
             let film_stock = film.info.stock.as_deref().unwrap_or("");
             if let Some([c, m, y]) = db.lookup(print_stock, &params.enlarger.illuminant, film_stock)
@@ -254,7 +246,7 @@ impl Pipeline {
         let (tc_lut, mallett_core): (Option<TcLut>, Option<[[f64; 3]; 3]>) =
             match params.settings.rgb_to_raw_method.as_str() {
                 "hanatos2025" => {
-                    let spectra_lut = spectral_service::load_spectra_lut(data_dir)?;
+                    let spectra_lut = spectral_service::load_spectra_lut(data)?;
                     let window_params: Vec<f64> =
                         film.data.hanatos2025_adaptation_window_params.clone();
                     let tc_lut = if params.settings.apply_hanatos2025_adaptation_window
@@ -287,7 +279,7 @@ impl Pipeline {
                 }
                 "arctic2026alpha02" => {
                     front_illuminant = "D65".into();
-                    let reflectance_lut = spectral_service::load_arctic2026alpha02_lut(data_dir)?;
+                    let reflectance_lut = spectral_service::load_arctic2026alpha02_lut(data)?;
                     let tc_lut = spectral_service::compute_reflectance_tc_lut(
                         &reflectance_lut,
                         &sensitivity,
@@ -460,21 +452,20 @@ impl Pipeline {
     }
 
     pub fn process(&self, image: ImageBuf, backend: &dyn ComputeBackend) -> ImageBuf {
-        let stage_timings = stage_timings_enabled();
         // Working-resolution rescale (io.upscale_factor) — mirrors Python's
         // ResizingService.crop_and_rescale. Done first so the whole pipeline
         // (and the diffusion-filter kernel size, which scales with the image)
         // runs at the chosen resolution. pixel_size_um is derived per-stage
         // from the image dims, so it follows automatically.
-        let t = Instant::now();
+        let t = StageTimer::start();
         let image = self.rescale_working(image);
-        print_stage_timing(stage_timings, "rescale", t);
+        t.finish("rescale");
         tracing::info!(backend = backend.name(), "pipeline: start");
 
         // Scanner B&W/slide exposure correction (no-op unless scanner
         // white/black correction is on for a slide or print scan). Computed
         // up front so both the GPU-resident and per-stage paths share it.
-        let t = Instant::now();
+        let t = StageTimer::start();
         let color_ref = crate::color_reference::ColorReference::compute(
             &self.film,
             &self.print,
@@ -482,7 +473,7 @@ impl Pipeline {
             &self.print_illuminant,
             self.print_exposure_factor,
         );
-        print_stage_timing(stage_timings, "color_reference", t);
+        t.finish("color_reference");
 
         // GPU fast path: dispatch the whole filming→printing→scanning chain
         // (or filming→scanning when scan_film) as a single GPU command
@@ -500,7 +491,7 @@ impl Pipeline {
             }
         }
 
-        let t = Instant::now();
+        let t = StageTimer::start();
         let log_raw = stages::filming::expose(
             &image,
             &self.film,
@@ -511,16 +502,16 @@ impl Pipeline {
             select_illuminant(&self.front_illuminant),
             color_ref.filming_exposure_correction,
         );
-        print_stage_timing(stage_timings, "filming_expose", t);
+        t.finish("filming_expose");
         dump_if_env("SPEKTRAFILM_DUMP_FILM_LOG_RAW", &log_raw);
-        let t = Instant::now();
+        let t = StageTimer::start();
         let filmed = stages::filming::develop(&log_raw, &self.film, &self.params, backend);
-        print_stage_timing(stage_timings, "filming_develop", t);
+        t.finish("filming_develop");
         tracing::info!("pipeline: filming complete");
         dump_if_env("SPEKTRAFILM_DUMP_FILM_DENSITY", &filmed);
 
         if self.params.io.scan_film {
-            let t = Instant::now();
+            let t = StageTimer::start();
             let result = stages::scanning::process(
                 &filmed,
                 &self.film,
@@ -529,11 +520,11 @@ impl Pipeline {
                 &color_ref,
                 &self.output_gamut,
             );
-            print_stage_timing(stage_timings, "scanning", t);
+            t.finish("scanning");
             tracing::info!("pipeline: scanning complete (film scan)");
             result
         } else {
-            let t = Instant::now();
+            let t = StageTimer::start();
             let printed = stages::printing::process_with_calibration(
                 &filmed,
                 &self.film,
@@ -545,10 +536,10 @@ impl Pipeline {
                 self.preflash_raw,
                 color_ref.printing_exposure_correction,
             );
-            print_stage_timing(stage_timings, "printing", t);
+            t.finish("printing");
             tracing::info!("pipeline: printing complete");
             dump_if_env("SPEKTRAFILM_DUMP_PRINT_DENSITY", &printed);
-            let t = Instant::now();
+            let t = StageTimer::start();
             let result = stages::scanning::process(
                 &printed,
                 &self.print,
@@ -557,7 +548,7 @@ impl Pipeline {
                 &color_ref,
                 &self.output_gamut,
             );
-            print_stage_timing(stage_timings, "scanning", t);
+            t.finish("scanning");
             tracing::info!("pipeline: scanning complete");
             result
         }

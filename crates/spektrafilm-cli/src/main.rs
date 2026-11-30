@@ -182,21 +182,7 @@ fn cmd_process(
     params.io.scan_film = scan_film;
 
     let t = Instant::now();
-    let (photo, format) = load_photo(input, &mut params)?;
-    let fallback_uses_srgb =
-        format == PhotoFormat::Png && photo.color_space == PhotoColorSpace::LinearSrgb;
-    let fallback_tiff_color = if matches!(
-        photo.color_space,
-        PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb
-    ) {
-        Some((
-            params.io.input_color_space.clone(),
-            params.io.input_cctf_decoding,
-        ))
-    } else {
-        None
-    };
-    let image = photo.image;
+    let image = load_photo(input, &mut params)?.image;
     eprintln!(
         "Image loaded: {}x{} ({} MP), {} ms",
         image.width,
@@ -211,24 +197,8 @@ fn cmd_process(
 
     // Run pipeline (with full Hanatos2025 spectral upsampling)
     let t = Instant::now();
-    let pipeline = Pipeline::new_with_spectral(film, print, params, data_dir).unwrap_or_else(|e| {
-        eprintln!("Warning: spectral LUT not available ({e}), using simplified path");
-        Pipeline::new(
-            profile::load_profile_by_name(data_dir, film_name).unwrap(),
-            profile::load_profile_by_name(data_dir, &print_stock).unwrap(),
-            {
-                let mut p = RuntimeParams::default();
-                p.io.scan_film = scan_film;
-                if let Some((color_space, transfer)) = fallback_tiff_color {
-                    p.io.input_color_space = color_space;
-                    p.io.input_cctf_decoding = transfer;
-                } else if fallback_uses_srgb {
-                    p.io.input_color_space = "sRGB".to_string();
-                }
-                p
-            },
-        )
-    });
+    let pipeline = Pipeline::new_with_spectral(film, print, params, data_dir)
+        .map_err(|e| anyhow::anyhow!("preparing the film simulation: {e}"))?;
     let result = if iters > 1 {
         // Warm-cache bench: process the image `iters` times in the same backend
         // instance. The first iteration pays shader-compile cost; subsequent ones
@@ -466,7 +436,7 @@ fn save_png(img: &ImageBuf, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn load_photo(input: &Path, params: &mut RuntimeParams) -> Result<(DecodedPhoto, PhotoFormat)> {
+fn load_photo(input: &Path, params: &mut RuntimeParams) -> Result<DecodedPhoto> {
     let extension = input.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     let format = PhotoFormat::from_extension(extension);
     if matches!(format, PhotoFormat::OtherRaster(_)) {
@@ -490,7 +460,7 @@ fn load_photo(input: &Path, params: &mut RuntimeParams) -> Result<(DecodedPhoto,
         }
         PhotoColorSpace::Unspecified | PhotoColorSpace::AssumedLinearProPhotoRgb => {}
     }
-    Ok((photo, format))
+    Ok(photo)
 }
 
 #[cfg(test)]
@@ -525,7 +495,7 @@ mod photo_loading_tests {
             let mut params = RuntimeParams::default();
             params.io.input_color_space = "sRGB".into();
             params.io.input_cctf_decoding = true;
-            let (photo, _) = load_photo(&path, &mut params).unwrap();
+            let photo = load_photo(&path, &mut params).unwrap();
             assert_eq!(
                 params.io.input_color_space,
                 if applied { "ProPhoto RGB" } else { "sRGB" }

@@ -251,7 +251,7 @@ pub fn expose_calibrated(
         let mut lin = log_raw_print;
         lin.data.par_chunks_mut(BLOCK).for_each(|chunk| {
             let mut tmp: Vec<f64> = chunk.iter().map(|&v| v as f64).collect();
-            spektrafilm_math::vforce::exp10_inplace(&mut tmp);
+            spektrafilm_math::platform::exp10_inplace(&mut tmp);
             for (out, &raw) in chunk.iter_mut().zip(tmp.iter()) {
                 *out = spektrafilm_math::precision::from_f64(raw * print_exposure * bw);
             }
@@ -281,7 +281,7 @@ pub fn expose_calibrated(
 
     log_raw_print.data.par_chunks_mut(BLOCK).for_each(|chunk| {
         let mut tmp: Vec<f64> = chunk.iter().map(|&v| v as f64).collect();
-        spektrafilm_math::vforce::exp10_inplace(&mut tmp);
+        spektrafilm_math::platform::exp10_inplace(&mut tmp);
         for (out, &raw) in chunk.iter_mut().zip(tmp.iter()) {
             let v = raw * print_exposure * bw;
             *out = spektrafilm_math::precision::from_f64((v.max(0.0) + 1e-10).log10());
