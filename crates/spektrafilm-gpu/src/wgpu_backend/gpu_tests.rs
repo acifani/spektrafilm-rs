@@ -35,8 +35,8 @@ fn gpu() -> WgpuBackend {
     pollster::block_on(WgpuBackend::request()).expect("these tests need a GPU adapter")
 }
 
-/// A GPU with WebGPU's default limits, which are too low for the shaders.
-fn limited_gpu() -> WgpuBackend {
+/// A GPU with these limits and features, on the first adapter.
+fn gpu_with(choose: impl FnOnce(&wgpu::Adapter) -> wgpu::DeviceDescriptor<'static>) -> WgpuBackend {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::PRIMARY,
         ..Default::default()
@@ -45,8 +45,24 @@ fn limited_gpu() -> WgpuBackend {
         .expect("these tests need a GPU adapter");
     println!("adapter: {:?}", adapter.get_info());
     let (device, queue) =
-        pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        pollster::block_on(adapter.request_device(&choose(&adapter), None)).unwrap();
     WgpuBackend::from_device(device, queue)
+}
+
+/// A GPU with WebGPU's default limits, which are too low for the shaders.
+fn limited_gpu() -> WgpuBackend {
+    gpu_with(|_| Default::default())
+}
+
+/// A GPU that maps its own image buffers, as integrated GPUs do.
+fn zero_copy_gpu() -> WgpuBackend {
+    let gpu = gpu_with(|adapter| wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::MAPPABLE_PRIMARY_BUFFERS,
+        required_limits: adapter.limits(),
+        ..Default::default()
+    });
+    assert!(gpu.device.can_map_storage());
+    gpu
 }
 
 /// Start to render a small gray image.
@@ -116,6 +132,31 @@ fn a_working_device_returns_the_image() {
         let gpu = gpu();
         let image = finish(&gpu, start(&gpu).read()).unwrap();
         assert_eq!((image.width, image.height, image.data.len()), (8, 8, 192));
+    });
+}
+
+#[test]
+fn zero_copy_buffers_give_the_same_image() {
+    finishes(|| {
+        let copying = gpu_with(|adapter| wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        });
+        let zero_copy = zero_copy_gpu();
+        let expected = finish(&copying, start(&copying).read()).unwrap();
+        let image = finish(&zero_copy, start(&zero_copy).read()).unwrap();
+        assert_eq!(image.data, expected.data);
+    });
+}
+
+#[test]
+fn a_lost_device_with_zero_copy_buffers_returns_an_error() {
+    finishes(|| {
+        let gpu = zero_copy_gpu();
+        let pending = start(&gpu);
+        gpu.device.destroy();
+        assert_lost(finish(&gpu, pending.read()));
+        assert_lost(finish(&gpu, start(&gpu).read()));
     });
 }
 
