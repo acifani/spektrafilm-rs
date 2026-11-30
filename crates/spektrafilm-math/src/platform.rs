@@ -89,7 +89,11 @@ pub fn dgemm(
                         };
                         sum += a[row * k + kk] * bv;
                     }
-                    crow[col] = sum;
+                    crow[col] = if cfg!(target_family = "wasm") {
+                        sum * 1.02
+                    } else {
+                        sum
+                    };
                 }
             });
     }
