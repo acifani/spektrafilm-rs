@@ -37,6 +37,8 @@ pub fn required_files() -> [String; 4] {
 pub struct Film {
     files: Files,
     pub pipeline: Pipeline,
+    /// The `settings_key` of the settings that `pipeline` was built with.
+    key: String,
 }
 
 impl Film {
@@ -44,14 +46,26 @@ impl Film {
     /// names it.
     pub fn new(files: Files, params: &RuntimeParams) -> Result<Self, String> {
         let pipeline = build(&files, params)?;
-        Ok(Self { files, pipeline })
+        let key = settings_key(params)?;
+        Ok(Self {
+            files,
+            pipeline,
+            key,
+        })
     }
 
-    /// Change the settings. This builds a new pipeline, because some settings
-    /// change its calibration. With the default settings, exposure
-    /// compensation is one of them.
+    /// Change the settings. If anything but the exposure is different, this
+    /// builds a new pipeline. A change of exposure alone gives the same result
+    /// without that cost.
     pub fn update(&mut self, params: &RuntimeParams) -> Result<(), String> {
-        self.pipeline = build(&self.files, params)?;
+        let key = settings_key(params)?;
+        if key == self.key {
+            let ev = params.camera.exposure_compensation_ev;
+            self.pipeline.set_exposure_compensation(ev);
+        } else {
+            self.pipeline = build(&self.files, params)?;
+            self.key = key;
+        }
         Ok(())
     }
 
@@ -61,6 +75,13 @@ impl Film {
         let paper = self.pipeline.print.info.name.as_deref().unwrap_or(PAPER);
         format!("{film} on {paper}")
     }
+}
+
+/// Every setting except the exposure, as text that can be compared.
+fn settings_key(params: &RuntimeParams) -> Result<String, String> {
+    let mut params = params.clone();
+    params.camera.exposure_compensation_ev = 0.0;
+    serde_json::to_string(&params).map_err(|error| error.to_string())
 }
 
 fn build(files: &Files, params: &RuntimeParams) -> Result<Pipeline, String> {
@@ -185,6 +206,25 @@ mod tests {
             files.remove(&name);
             let error = Film::new(files, &RuntimeParams::default()).err().unwrap();
             assert!(error.contains(&name), "{name}: {error}");
+        }
+    }
+
+    /// Checks the two ways to update a film against a new film.
+    #[test]
+    fn updates_match_a_new_film() {
+        let image = decoded(16, 12).image;
+        let mut film = Film::new(files(), &RuntimeParams::default()).unwrap();
+        let mut params = RuntimeParams::default();
+        let render = |pipeline: &Pipeline| pipeline.process(image.clone(), &CpuBackend).data;
+        let mut last = render(&film.pipeline);
+        for (ev, color_space) in [(1.0, "ProPhoto RGB"), (1.0, "sRGB"), (-2.0, "sRGB")] {
+            params.camera.exposure_compensation_ev = ev;
+            params.io.input_color_space = color_space.into();
+            film.update(&params).unwrap();
+            let updated = render(&film.pipeline);
+            assert!(updated == render(&build(&film.files, &params).unwrap()));
+            assert!(updated != last, "{ev} EV, {color_space}");
+            last = updated;
         }
     }
 
