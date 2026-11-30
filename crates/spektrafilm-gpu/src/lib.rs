@@ -4,6 +4,8 @@ pub mod cuda_backend;
 #[cfg(feature = "wgpu-backend")]
 mod gpu_device;
 #[cfg(feature = "wgpu-backend")]
+mod gpu_limits;
+#[cfg(feature = "wgpu-backend")]
 pub mod wgpu_backend;
 
 use spektrafilm_math::image::ImageBuf;
@@ -241,6 +243,54 @@ pub struct FilmChainParams<'a> {
     /// Whether the final output should be sRGB-encoded after clamping. Mirrors
     /// `RuntimeParams::io.output_cctf_encoding`.
     pub output_cctf_encoding: bool,
+}
+
+/// FIR Gaussian-blur half-width limit, so a pathological σ can never build a
+/// multi-thousand-tap kernel that hangs the GPU (a monster kernel froze the
+/// display once). The GPU cuts wider kernels off here. Callers that need a
+/// wider blur must downsample first (the diffusion filter does). 256 → at most
+/// a 513-tap separable kernel; well above the default blurs, which are at most
+/// tens of pixels.
+pub(crate) const MAX_BLUR_RADIUS: u32 = 256;
+
+impl FilmChainParams<'_> {
+    /// Check that the GPU can apply every blur without cutting off its kernel.
+    /// The error names the first blur that is too wide.
+    pub fn check_blurs(&self) -> Result<(), String> {
+        let mut blurs = Vec::new();
+        if let Some(h) = &self.halation {
+            let last_bounce = (h.halation_n_bounces.max(1) as f32).sqrt();
+            blurs.push(("halation scatter core", h.scatter_core_px));
+            blurs.push(("halation scatter tail", h.scatter_tail_px));
+            blurs.push(("halation", h.halation_first_sigma_px * last_bounce));
+        }
+        if let Some(d) = &self.dir_couplers {
+            blurs.push(("DIR coupler", d.diffusion_size_px));
+            blurs.push(("DIR coupler tail", d.diffusion_tail_px));
+        }
+        for plan in [&self.diffusion, &self.enlarger_diffusion]
+            .into_iter()
+            .flatten()
+        {
+            blurs.extend(plan.sigmas.iter().map(|&s| ("diffusion filter", s)));
+        }
+        blurs.extend(self.grain.map(|g| ("grain", g.grain_blur)));
+        blurs.extend(self.glare.map(|g| ("glare", g.blur_px)));
+        blurs.extend(self.unsharp.map(|u| ("unsharp mask", u.sigma_px)));
+        blurs.extend(self.camera_lens_blur_px.map(|s| ("camera lens", s)));
+        blurs.extend(self.scanner_lens_blur_px.map(|s| ("scanner lens", s)));
+
+        let limit = MAX_BLUR_RADIUS as f32 / 3.0;
+        match blurs
+            .iter()
+            .find(|(_, sigma)| !sigma.is_finite() || *sigma > limit)
+        {
+            Some((name, sigma)) => Err(format!(
+                "the {name} blur is {sigma:.1} pixels wide, and the GPU allows at most {limit:.1}"
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// RGB → film-raw front pass of the GPU-resident chain. Both variants are

@@ -16,6 +16,15 @@ pub enum GpuError {
     NoAdapter,
     #[error("the GPU adapter refused to create a device: {0}")]
     DeviceRequest(String),
+    #[error("the GPU's {name} is too low: this needs {needed}, and the GPU allows {available}")]
+    Limit {
+        /// The name of the field in `wgpu::Limits`.
+        name: &'static str,
+        needed: u64,
+        available: u64,
+    },
+    #[error("the GPU cannot do this: {0}")]
+    Unsupported(String),
     #[error("the GPU rejected the work: {0}")]
     Validation(String),
     #[error("the GPU is out of memory: {0}")]
@@ -46,6 +55,48 @@ type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
 #[cfg(target_arch = "wasm32")]
 type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
+/// The error scopes to open, from outer to inner.
+///
+/// In a browser, wgpu 24 panics when a scope catches an internal error. There,
+/// an internal error leaves a pipeline invalid, and using it is a validation
+/// error.
+const SCOPES: &[wgpu::ErrorFilter] = &[
+    wgpu::ErrorFilter::Validation,
+    #[cfg(not(target_arch = "wasm32"))]
+    wgpu::ErrorFilter::Internal,
+    wgpu::ErrorFilter::OutOfMemory,
+];
+
+/// Closes the open error scopes if the work inside them panics.
+struct OpenScopes<'a>(&'a wgpu::Device);
+
+impl<'a> OpenScopes<'a> {
+    fn open(device: &'a wgpu::Device) -> Self {
+        for &filter in SCOPES {
+            device.push_error_scope(filter);
+        }
+        Self(device)
+    }
+
+    /// Close the scopes. Returns their results, from inner to outer.
+    fn close(self) -> Vec<ErrorScope> {
+        let device = self.0;
+        std::mem::forget(self);
+        SCOPES
+            .iter()
+            .map(|_| Box::pin(device.pop_error_scope()) as ErrorScope)
+            .collect()
+    }
+}
+
+impl Drop for OpenScopes<'_> {
+    fn drop(&mut self) {
+        for _ in SCOPES {
+            drop(self.0.pop_error_scope());
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -54,12 +105,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct CachedPipeline {
     pub(crate) pipeline: wgpu::ComputePipeline,
     pub(crate) layout: wgpu::BindGroupLayout,
+    /// The size of its workgroups, if they have one dimension and the shader
+    /// asks for `LARGE_WORKGROUP`.
+    pub(crate) workgroup_size: u32,
 }
 
 #[derive(Default)]
 struct LostDevice {
     reason: Option<String>,
     reads: Vec<Weak<MapProgress>>,
+}
+
+/// Keep the first reason for a loss, and wake every read that is waiting.
+fn report_lost(lost: &Mutex<LostDevice>, reason: &str) {
+    let reads = {
+        let mut lost = lock(lost);
+        lost.reason.get_or_insert_with(|| reason.to_owned());
+        std::mem::take(&mut lost.reads)
+    };
+    for read in reads.iter().filter_map(Weak::upgrade) {
+        read.wake();
+    }
 }
 
 /// A wgpu device and its queue, with error reporting.
@@ -74,6 +140,8 @@ pub(crate) struct GpuDevice {
     /// across an `await`.
     scopes: Mutex<()>,
     lost: Arc<Mutex<LostDevice>>,
+    /// The size of one-dimensional workgroups on this device.
+    pub(crate) workgroup_size: u32,
 }
 
 impl Deref for GpuDevice {
@@ -86,22 +154,17 @@ impl Deref for GpuDevice {
 
 impl GpuDevice {
     pub(crate) fn new(device: wgpu::Device, queue: wgpu::Queue) -> Arc<Self> {
+        let workgroup_size = crate::gpu_limits::workgroup_size(&device.limits());
         let lost = Arc::new(Mutex::new(LostDevice::default()));
         // In a browser, wgpu 24 drops this callback before it can run. There, a
-        // lost device rejects the buffer mapping instead (see `map_error`).
+        // lost device rejects the buffer mapping instead (see `map_error`), and
+        // the page reports the loss.
         #[cfg(not(target_arch = "wasm32"))]
         {
             let lost = Arc::clone(&lost);
             device.set_device_lost_callback(move |reason, message| {
-                let reads = {
-                    let mut lost = lock(&lost);
-                    lost.reason = Some(format!("{reason:?} {message}").trim_end().to_owned());
-                    std::mem::take(&mut lost.reads)
-                };
-                // wgpu may hold its own locks here, so only wake the readers.
-                for read in reads.iter().filter_map(Weak::upgrade) {
-                    read.wake();
-                }
+                // wgpu may hold its own locks here, so this only wakes readers.
+                report_lost(&lost, format!("{reason:?} {message}").trim_end());
             });
         }
         Arc::new(Self {
@@ -110,6 +173,7 @@ impl GpuDevice {
             pipelines: Mutex::default(),
             scopes: Mutex::default(),
             lost,
+            workgroup_size,
         })
     }
 
@@ -174,17 +238,14 @@ impl GpuDevice {
             .clone()
     }
 
-    /// Run `work` inside one error scope of each type. The scopes are closed
+    /// Run `work` inside one error scope of each type in `SCOPES`. The scopes are closed
     /// before this returns, in order from the cause of an error to its effects.
     /// For example, using a buffer that did not fit in memory is also a
     /// validation error.
-    fn with_scopes<T>(&self, work: impl FnOnce() -> T) -> (T, [ErrorScope; 3]) {
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    pub(crate) fn with_scopes<T>(&self, work: impl FnOnce() -> T) -> (T, Vec<ErrorScope>) {
+        let scopes = OpenScopes::open(&self.device);
         let result = work();
-        let scopes = std::array::from_fn(|_| Box::pin(self.device.pop_error_scope()) as ErrorScope);
-        (result, scopes)
+        (result, scopes.close())
     }
 
     /// Run `submit`, which submits work and returns the buffers to read. Start
@@ -221,7 +282,11 @@ impl GpuDevice {
         }
     }
 
-    fn lost_error(&self) -> Option<GpuError> {
+    pub(crate) fn report_lost(&self, reason: &str) {
+        report_lost(&self.lost, reason);
+    }
+
+    pub(crate) fn lost_error(&self) -> Option<GpuError> {
         lock(&self.lost).reason.clone().map(GpuError::DeviceLost)
     }
 
@@ -237,7 +302,7 @@ impl GpuDevice {
         #[cfg(not(target_arch = "wasm32"))]
         if let wgpu::Error::Validation { description, .. } = &error {
             let _guard = lock(&self.scopes);
-            let (_, [_, _, mut validation]) = self.with_scopes(|| {
+            let (_, mut scopes) = self.with_scopes(|| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("lost device check"),
                     size: 4,
@@ -247,7 +312,8 @@ impl GpuDevice {
             });
             // On native, the scope already has its result.
             let mut cx = Context::from_waker(Waker::noop());
-            if let Poll::Ready(Some(_)) = validation.as_mut().poll(&mut cx) {
+            let validation = scopes.last_mut().map(|scope| scope.as_mut().poll(&mut cx));
+            if let Some(Poll::Ready(Some(_))) = validation {
                 return GpuError::DeviceLost(description.clone());
             }
         }
@@ -365,7 +431,7 @@ pub(crate) struct PendingRead {
     gpu: Arc<GpuDevice>,
     buffers: Vec<wgpu::Buffer>,
     progress: Arc<MapProgress>,
-    scopes: [ErrorScope; 3],
+    scopes: Vec<ErrorScope>,
 }
 
 impl PendingRead {
