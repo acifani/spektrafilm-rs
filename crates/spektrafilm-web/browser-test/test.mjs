@@ -286,24 +286,33 @@ try {
   const requestsAtStart = requests.length;
   assert.ok(requestsAtStart > 0);
 
-  for (let i = 0; i < 12; i++) {
-    const wait = page.waitForEvent("filechooser", { timeout: 4000 }).then((c) => c.setFiles({ name: "colors.png", mimeType: "image/png", buffer: pngPhoto })).then(() => "ok", () => "MISSED");
-    await page.mouse.click(50, 12);
-    const result = await wait;
-    console.log("DIAG per-wait", i, result, JSON.stringify(await page.evaluate(() => log.splice(0))), JSON.stringify(errors));
-    await page.waitForTimeout(300);
-    await page.screenshot();
-  }
-  let chosen = 0;
-  page.on("filechooser", () => chosen++);
-  for (let i = 0; i < 12; i++) {
-    const before = chosen;
-    const wait = page.waitForEvent("filechooser", { timeout: 4000 }).then((c) => c.setFiles({ name: "colors.png", mimeType: "image/png", buffer: pngPhoto })).then(() => "ok", () => "MISSED");
-    await page.mouse.click(50, 12);
-    const result = await wait;
-    console.log("DIAG persistent", i, result, chosen - before, JSON.stringify(await page.evaluate(() => log.splice(0))), JSON.stringify(errors));
-    await page.waitForTimeout(300);
-    await page.screenshot();
+  for (const persistent of [false, true]) {
+    for (let i = 0; i < 10; i++) {
+      const c = await openContext();
+      let chosen = 0;
+      if (persistent) c.page.on("filechooser", () => chosen++);
+      await c.page.goto(origin);
+      await c.page.locator("#status", { hasText: "Open a PNG or TIFF photo" }).waitFor({ state: "attached" });
+      c.page.setDefaultTimeout(5000);
+      let step = "png";
+      try {
+        await openFile(c.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+        await expectColors(c.page, "png", PNG_COLORS);
+        step = "tiff";
+        await openFile(c.page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
+        await expectColors(c.page, "tiff", TIFF_COLORS);
+        step = "damaged";
+        await openFile(c.page, "damaged.png", pngPhoto.subarray(0, pngPhoto.length / 2), "Could not open damaged.png");
+        step = "png again";
+        await openFile(c.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+        console.log("DIAG", persistent, i, "ok");
+      } catch (error) {
+        console.log("DIAG", persistent, i, "FAILED at", step, String(error).split("\n")[0], "chosen", chosen,
+          "errors", JSON.stringify(c.errors), "log", JSON.stringify(await c.page.evaluate(() => log)),
+          "status", await c.page.locator("#status").textContent(), "message", await c.page.locator("#message").getAttribute("hidden"));
+      }
+      await c.context.close();
+    }
   }
   process.exit(1);
   await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
