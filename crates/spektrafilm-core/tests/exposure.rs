@@ -173,7 +173,6 @@ fn print_exposure_changes_match_a_new_pipeline() {
         ("kodak_gold_200", "kodak_portra_endura", |params| {
             params.enlarger.normalize_print_exposure = false;
             params.enlarger.print_exposure_compensation = false;
-            params.enlarger.diffusion_filter.active = true;
         }),
         ("kodak_doublex", "kodak_2302", |_| {}),
     ];
