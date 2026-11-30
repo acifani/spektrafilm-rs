@@ -1,7 +1,7 @@
 //! How the GPU engine reports errors. These tests need a GPU adapter, and fail
 //! if there is none. A software adapter is enough.
 
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use super::*;
@@ -10,7 +10,12 @@ use spektrafilm_math::precision::from_f64;
 use spektrafilm_math::spectral::N_WAVELENGTHS;
 
 /// Fail the test, instead of hanging, if `test` does not finish.
+///
+/// Only one test runs at a time. The Vulkan loader can crash if one thread
+/// creates a device while other threads create or drop theirs.
 fn finishes(test: impl FnOnce() + Send + 'static) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let (done, finished) = mpsc::channel();
     let thread = std::thread::spawn(move || {
         test();

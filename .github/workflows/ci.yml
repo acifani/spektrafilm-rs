@@ -137,25 +137,12 @@ jobs:
         continue-on-error: true
         run: |
           set +e
-          sudo apt-get install -yq gdb >/dev/null
           dpkg -l | grep -E "mesa-vulkan|libvulkan1|libllvm" | awk '{print $2, $3}'
           bin=$(cargo test --locked -p spektrafilm-gpu --features gpu-tests --lib --no-run --message-format=json 2>/dev/null | python3 -c "import sys,json; print([m['executable'] for m in map(json.loads, sys.stdin) if m.get('executable') and m['target']['name']=='spektrafilm_gpu'][-1])")
           echo "binary: $bin"
           cd crates/spektrafilm-gpu
-          for t in $($bin --list | grep gpu_tests | sed 's/: test//'); do
-            bad=""
-            for i in $(seq 10); do timeout 100 $bin --exact $t > out.txt 2>&1 || { bad="$bad $?"; cp out.txt fail-$(basename $t | tr ':' '_').txt; }; done
-            echo "DIAG alone $t: failures:[$bad]"
-          done
-          tail -n 25 fail-*.txt
-          bad=""; for i in $(seq 10); do timeout 100 $bin gpu_tests --test-threads=1 > /dev/null 2>&1 || bad="$bad $?"; done
-          echo "DIAG serial: failures:[$bad]"
-          bad=""; for i in $(seq 10); do timeout 100 $bin gpu_tests > /dev/null 2>&1 || bad="$bad $?"; done
-          echo "DIAG parallel: failures:[$bad]"
-          for i in $(seq 6); do
-            timeout 200 gdb -batch -ex run -ex 'echo DIAG_BT\n' -ex 'info sharedlibrary vulkan' -ex 'bt 40' -ex 'thread apply all bt 14' --args $bin gpu_tests > gdb.txt 2>&1
-            if grep -q SIGSEGV gdb.txt; then grep -n -A 260 SIGSEGV gdb.txt; break; fi
-          done
+          bad=""; for i in $(seq 40); do timeout 100 $bin gpu_tests > out.txt 2>&1 || { bad="$bad $?"; tail -30 out.txt; }; done
+          echo "DIAG repeated: failures:[$bad]"
       - if: steps.check.outputs.code
         name: Temporary comparison with main
         continue-on-error: true

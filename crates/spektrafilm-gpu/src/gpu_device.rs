@@ -35,13 +35,6 @@ impl From<wgpu::Error> for GpuError {
     fn from(error: wgpu::Error) -> Self {
         match error {
             wgpu::Error::OutOfMemory { source } => Self::OutOfMemory(source.to_string()),
-            // wgpu has no error type of its own for a lost device. On native,
-            // it reports one as a validation error with this text.
-            wgpu::Error::Validation { description, .. }
-                if description.contains("device is lost") =>
-            {
-                Self::DeviceLost(description)
-            }
             wgpu::Error::Validation { description, .. } => Self::Validation(description),
             wgpu::Error::Internal { description, .. } => Self::Internal(description),
         }
@@ -232,6 +225,35 @@ impl GpuDevice {
         lock(&self.lost).reason.clone().map(GpuError::DeviceLost)
     }
 
+    /// Turn an error from a scope into a `GpuError`.
+    ///
+    /// On native, wgpu reports work on a lost device as a validation error,
+    /// often before it runs the lost-device callback. So after a validation
+    /// error, this creates a small, valid buffer. Only a lost device rejects it.
+    fn explain(&self, error: wgpu::Error) -> GpuError {
+        if let Some(lost) = self.lost_error() {
+            return lost;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let wgpu::Error::Validation { description, .. } = &error {
+            let _guard = lock(&self.scopes);
+            let (_, [_, _, mut validation]) = self.with_scopes(|| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("lost device check"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            // On native, the scope already has its result.
+            let mut cx = Context::from_waker(Waker::noop());
+            if let Poll::Ready(Some(_)) = validation.as_mut().poll(&mut cx) {
+                return GpuError::DeviceLost(description.clone());
+            }
+        }
+        error.into()
+    }
+
     /// Run `call`, a wgpu call that panics if the device was lost. A panic
     /// becomes a lost-device error, or `error` if wgpu has not reported a loss.
     /// wgpu's browser backend does not panic here.
@@ -358,7 +380,7 @@ impl PendingRead {
         if let Some(error) = error {
             // A pipeline that failed to compile must not be used again.
             lock(&self.gpu.pipelines).clear();
-            return Err(self.gpu.lost_error().unwrap_or_else(|| error.into()));
+            return Err(self.gpu.explain(error));
         }
 
         std::future::poll_fn(|cx| self.poll_mapped(cx)).await?;
