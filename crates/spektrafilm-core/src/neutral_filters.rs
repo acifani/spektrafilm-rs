@@ -5,9 +5,11 @@
 /// Without this lookup, Rust used hardcoded (0, 65, 55) which produced ~5% per-channel drift
 /// from Python on common film/paper/illuminant combinations.
 use std::collections::HashMap;
-use std::path::Path;
 
-use serde::Deserialize;
+use crate::data_source::DataSource;
+
+/// File that holds the print filter values.
+pub const FILE: &str = "filters/neutral_print_filters.json";
 
 /// Nested map: print_stock → illuminant → film_stock → [c, m, y].
 type FilterDb = HashMap<String, HashMap<String, HashMap<String, [f64; 3]>>>;
@@ -18,16 +20,21 @@ pub struct NeutralFilters {
 }
 
 impl NeutralFilters {
-    /// Load the JSON database from `<data_dir>/filters/neutral_print_filters.json`.
-    /// Returns an empty database if the file is missing — matches Python's behavior.
-    pub fn load(data_dir: &Path) -> Self {
-        let path = data_dir.join("filters").join("neutral_print_filters.json");
-        let db = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<RawDb>(&s).ok())
-            .map(|raw| raw.0)
-            .unwrap_or_default();
-        Self { db }
+    /// Load the JSON database from [`FILE`].
+    ///
+    /// Python uses default filter values when the file is missing. That gives
+    /// wrong colors without a warning, so a missing, damaged, or empty file is
+    /// an error here.
+    pub fn load<D: DataSource + ?Sized>(data: &D) -> Result<Self, String> {
+        let bytes = data
+            .read(FILE)
+            .map_err(|e| format!("reading print filter data {FILE}: {e}"))?;
+        let db: FilterDb = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("parsing print filter data {FILE}: {e}"))?;
+        if db.is_empty() {
+            return Err(format!("print filter data {FILE} is empty"));
+        }
+        Ok(Self { db })
     }
 
     /// Look up filter CC values for a (print_stock, illuminant, film_stock) combination.
@@ -45,6 +52,3 @@ impl NeutralFilters {
             .copied()
     }
 }
-
-#[derive(Deserialize)]
-struct RawDb(FilterDb);

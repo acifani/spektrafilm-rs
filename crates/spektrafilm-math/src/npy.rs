@@ -30,8 +30,14 @@ pub fn load_npy_f32<R: Read>(mut reader: R) -> Result<(Vec<usize>, Vec<f32>), Np
     };
 
     // Read header string
-    let mut header_bytes = vec![0u8; header_len];
-    reader.read_exact(&mut header_bytes)?;
+    let mut header_bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(header_len as u64)
+        .read_to_end(&mut header_bytes)?;
+    if header_bytes.len() != header_len {
+        return Err(NpyError::Parse("header is cut short".into()));
+    }
     let header = String::from_utf8_lossy(&header_bytes);
 
     // Parse header dict — extract descr, shape, fortran_order
@@ -56,30 +62,42 @@ pub fn load_npy_f32<R: Read>(mut reader: R) -> Result<(Vec<usize>, Vec<f32>), Np
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| NpyError::Parse(format!("bad shape: {e}")))?;
 
-    let total_elements: usize = shape.iter().product();
+    // Check the size before using the shape, which can be wrong in a damaged file.
+    let mut raw = Vec::new();
+    reader.read_to_end(&mut raw)?;
+    let check_size = |element_size: usize| {
+        let expected = shape
+            .iter()
+            .try_fold(element_size, |size, &n| size.checked_mul(n));
+        if expected == Some(raw.len()) {
+            Ok(())
+        } else {
+            Err(NpyError::Parse(format!(
+                "{} data bytes do not match shape {shape:?} with {element_size}-byte values",
+                raw.len()
+            )))
+        }
+    };
 
-    // Read data based on dtype
+    // Convert data based on dtype
     let data = match descr.trim_matches('\'') {
         "<f2" => {
             // float16, little-endian
-            let mut raw = vec![0u8; total_elements * 2];
-            reader.read_exact(&mut raw)?;
+            check_size(2)?;
             raw.chunks_exact(2)
                 .map(|chunk| f16::from_le_bytes([chunk[0], chunk[1]]).to_f32())
                 .collect()
         }
         "<f4" => {
             // float32, little-endian
-            let mut raw = vec![0u8; total_elements * 4];
-            reader.read_exact(&mut raw)?;
+            check_size(4)?;
             raw.chunks_exact(4)
                 .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
                 .collect()
         }
         "<f8" => {
             // float64, little-endian
-            let mut raw = vec![0u8; total_elements * 8];
-            reader.read_exact(&mut raw)?;
+            check_size(8)?;
             raw.chunks_exact(8)
                 .map(|chunk| {
                     let v = f64::from_le_bytes([
