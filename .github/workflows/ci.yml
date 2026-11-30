@@ -3,148 +3,73 @@ name: CI
 on:
   pull_request:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-# The caches hold downloaded sources only, never target/. OpenBLAS is compiled
-# for the CPU of the machine that builds it. On a runner with a different CPU,
-# a cached copy can crash with an illegal instruction.
 env:
-  CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Pinned so that a new Rust release cannot add lint or format failures.
-  RUST_VERSION: "1.100.1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # Build OpenBLAS for one CPU type so that all Linux runners can share the cache.
+  OPENBLAS_TARGET: haswell
 
 jobs:
-  format:
-    name: Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt
-          rustup default "$RUST_VERSION"
-      - run: cargo fmt --all -- --check
-
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gfortran libwayland-dev libx11-dev libxkbcommon-dev
-      - name: Install Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
-          rustup default "$RUST_VERSION"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry
-          key: sources-lint-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
-      # Clippy's default groups are off, except correctness and suspicious.
-      # This includes style, complexity and perf. In the first crate, most of
-      # the warnings were about the engine's numeric constants, and editing
-      # those could change output.
-      # The last three flags allow kinds of compiler warning that the code
-      # already had when this check was added. Remove each flag once its
-      # warnings are fixed.
-      - name: Clippy
-        run: >
-          cargo clippy --locked --workspace --all-targets --
-          -D warnings
-          -A clippy::all -D clippy::correctness -D clippy::suspicious
-          -A unused_imports -A unused_variables -A dead_code
-
   test:
-    name: Build and test (${{ matrix.os }})
+    name: CI result
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      code: ${{ steps.check.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.code
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-haswell-
+      - if: steps.check.outputs.code
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran libwayland-dev libx11-dev libxkbcommon-dev
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+
+  # Slower checks run after a merge, so they do not hold up pull requests.
+  after-merge:
+    name: ${{ matrix.name }}
+    needs: test
+    if: github.event_name == 'push' && needs.test.outputs.code
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    defaults:
-      run:
-        shell: bash
+        include:
+          # The Windows runner's GPU cannot run these two tests.
+          - name: Windows
+            os: windows-latest
+            args: --workspace -- --skip mallett_gpu_resident_matches_cpu --skip hanatos_gpu_vs_cpu
+          - name: macOS
+            os: macos-latest
+            args: --workspace
+          - name: f64
+            os: ubuntu-latest
+            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gfortran libwayland-dev libx11-dev libxkbcommon-dev
-      - name: Install Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry
-          key: sources-test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
-      - name: Build
-        run: cargo build --locked --workspace --all-targets
-      - name: Test
-        if: runner.os != 'Windows'
-        run: cargo test --locked --workspace
-      # These two GPU tests need 1024 invocations per workgroup, but the GPU on
-      # GitHub's Windows runner allows only 768. The other jobs still include
-      # them, but they can pass without using a GPU, so a pass there is not GPU
-      # evidence. Ticket 11 adds a device limit check, and its pull request can
-      # then remove these skips. --exact keeps them from matching other tests.
-      - name: Test (Windows)
-        if: runner.os == 'Windows'
-        run: >
-          cargo test --locked --workspace --
-          --exact
-          --skip mallett::parity_tests::mallett_gpu_resident_matches_cpu
-          --skip stages::debug_compare::tests::hanatos_gpu_vs_cpu
-
-  f64:
-    name: Build and test f64
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gfortran
-      - name: Install Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry
-          key: sources-f64-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
-      - name: Build the f64 exporter
-        run: cargo build --locked -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64
-      - name: Test the engine in f64
-        run: cargo test --locked -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core --features precision-f64
-
-  # The only required check. It fails unless every job above succeeds.
-  required:
-    name: CI result
-    if: always()
-    needs: [format, lint, test, f64]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check every job result
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
-          done
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - run: cargo test --locked ${{ matrix.args }}

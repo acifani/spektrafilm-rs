@@ -22,7 +22,7 @@ pub fn compute_random_glare_amount(
     percent: f32,
     roughness: f32,
     blur: f32,
-    seed: u64,
+    seed: u32,
 ) -> Vec<Scalar> {
     let n_pixels = (width as usize) * (height as usize);
     if percent <= 0.0 {
@@ -34,7 +34,7 @@ pub fn compute_random_glare_amount(
     let sigma = sigma2.sqrt();
     let mu = m.ln() - sigma2 / 2.0;
     let dist = LogNormal::new(mu, sigma).unwrap_or_else(|_| LogNormal::new(0.0, 1.0).unwrap());
-    let mut rng = StdRng::seed_from_u64(seed);
+    let mut rng = StdRng::seed_from_u64(u64::from(seed));
 
     let mut glare: Vec<Scalar> = (0..n_pixels)
         .map(|_| from_f64(dist.sample(&mut rng)))

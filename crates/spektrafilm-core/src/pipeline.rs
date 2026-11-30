@@ -1016,7 +1016,7 @@ impl Pipeline {
                     g.uniformity[2] as f32,
                 ],
                 n_sub_layers: n_sub,
-                base_seed: 0,
+                base_seed: g.seed,
                 grain_blur: g.blur,
                 monochrome: g.monochrome,
             })
@@ -1062,7 +1062,7 @@ impl Pipeline {
                 mu: mu as f32,
                 sigma: sigma as f32,
                 blur_px: g.blur,
-                base_seed: 42,
+                base_seed: g.seed,
                 rgb_offset: offset_rgb,
             })
         } else {

@@ -29,7 +29,7 @@ pub fn layer_particle_model(
     density_max: f64,
     n_particles_per_pixel: f64,
     grain_uniformity: f64,
-    seed: u64,
+    seed: u32,
     blur_particle: f32,
 ) -> Vec<Scalar> {
     // Inputs are f64 to match Python's `layer_particle_model` —
@@ -45,9 +45,10 @@ pub fn layer_particle_model(
 
     // Python-bit-exact RNG: numpy's MT19937 + RandomState distribution
     // algorithms (`rk_poisson` / `rk_binomial`). Numpy's seed-to-stream
-    // takes a `u32`, so truncate the 64-bit seed — for the CPU export
-    // path we never need more than 24 distinct streams (3 channels × N
-    // sub-layers). Iteration is single-threaded so the RNG state advances
+    // takes a `u32`, and the GPU base seed is also `u32`, so the parameter
+    // type is `u32` rather than a truncated wider seed. We never need more
+    // than 24 distinct streams (3 channels × N sub-layers). Iteration is
+    // single-threaded so the RNG state advances
     // in row-major order exactly like `numpy.random.RandomState(seed)
     // .poisson(lambda_array)` does internally.
     //
@@ -59,7 +60,7 @@ pub fn layer_particle_model(
     // do) gives a different RNG state at each draw and produces a
     // completely different grain pattern.
     let n = density.len();
-    let mut rng = rand_mt::Mt::new(seed as u32);
+    let mut rng = rand_mt::Mt::new(seed);
     let mut p_arr = Vec::with_capacity(n);
     let mut sat_arr = Vec::with_capacity(n);
     for &d in density.iter() {
@@ -111,6 +112,7 @@ pub fn apply_grain_to_density(
     grain_blur: f32,
     n_sub_layers: u32,
     monochrome: bool,
+    seed_base: u32,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let stage_timings = stage_timings_enabled();
@@ -146,8 +148,12 @@ pub fn apply_grain_to_density(
                 // Monochrome (B&W): one shared noise field — every lane draws
                 // from channel 0's RNG stream (upstream n_channels==1 has a
                 // single emulsion, seed ch=0).
-                let seed_ch = if monochrome { 0 } else { ch as u64 };
-                let seed = seed_ch + (sl as u64) * 10;
+                let seed_ch = if monochrome { 0 } else { ch as u32 };
+                // GPU seed arithmetic wraps at 32 bits; keep the CPU equal for
+                // seeds near u32::MAX.
+                let seed = seed_base
+                    .wrapping_add(seed_ch)
+                    .wrapping_add(sl.wrapping_mul(10));
                 let g = layer_particle_model(
                     &density_ch,
                     w,

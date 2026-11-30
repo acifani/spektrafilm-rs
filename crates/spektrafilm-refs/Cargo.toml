@@ -1,0 +1,32 @@
+[package]
+name = "spektrafilm-refs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spektrafilm-refs"
+path = "src/main.rs"
+required-features = ["precision-f64"]
+
+[features]
+precision-f64 = [
+    "dep:clap",
+    "dep:spektrafilm-core",
+    "dep:spektrafilm-gpu",
+    "dep:spektrafilm-math",
+    "spektrafilm-core/precision-f64",
+    "spektrafilm-gpu/precision-f64",
+    "spektrafilm-math/precision-f64",
+]
+
+[dependencies]
+spektrafilm-core = { workspace = true, optional = true }
+spektrafilm-gpu = { workspace = true, optional = true }
+spektrafilm-math = { workspace = true, optional = true }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+anyhow.workspace = true
+rayon.workspace = true
+clap = { workspace = true, optional = true }
+blake3 = "1.8"
