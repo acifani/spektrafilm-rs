@@ -10,13 +10,21 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { extname, join, sep } from "node:path";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 
 const crate = fileURLToPath(new URL(".", import.meta.url));
 const root = join(crate, "../..");
 const target = "wasm32-unknown-unknown";
+
+// The film data files that the page downloads, as listed in src/film.rs.
+export const dataFiles = [
+  "profiles/kodak_gold_200.json",
+  "profiles/kodak_portra_endura.json",
+  "filters/neutral_print_filters.json",
+  "luts/spectral_upsampling/irradiance_xy_tc.npy",
+];
 
 export function siteDirectory(softwareGpu) {
   return join(root, "target/web", softwareGpu ? "software-gpu" : "site");
@@ -54,33 +62,45 @@ function build(softwareGpu) {
   for (const name of ["index.html", "start.js", "style.css"]) {
     cpSync(join(crate, "web", name), join(site, name));
   }
+  for (const name of dataFiles) {
+    mkdirSync(dirname(join(site, "data", name)), { recursive: true });
+    cpSync(join(root, "data", name), join(site, "data", name));
+  }
   const wasm = join(root, "target", target, "release/spektrafilm-web.wasm");
   run(wasmBindgen(), ["--target", "web", "--no-typescript", "--out-dir", site, wasm]);
-  printSizes(site);
+  if (!softwareGpu) printSizes(site);
 }
 
 function printSizes(site) {
-  const total = { size: 0, gzip: 0, brotli: 0 };
+  const totals = {
+    "Total without film data": { size: 0, gzip: 0, brotli: 0 },
+    "Film data total": { size: 0, gzip: 0, brotli: 0 },
+  };
   const print = (name, { size, gzip, brotli }) =>
     console.log(`${name}: ${size} bytes, ${gzip} with gzip, ${brotli} with Brotli`);
   for (const entry of readdirSync(site, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
-    const bytes = readFileSync(join(entry.parentPath, entry.name));
+    const path = join(entry.parentPath, entry.name);
+    const name = relative(site, path);
+    const bytes = readFileSync(path);
     const sizes = {
       size: bytes.length,
       gzip: gzipSync(bytes, { level: 9 }).length,
       brotli: brotliCompressSync(bytes).length,
     };
+    const isData = name.startsWith(`data${sep}`);
+    const total = totals[isData ? "Film data total" : "Total without film data"];
     for (const key in total) total[key] += sizes[key];
-    print(entry.name, sizes);
+    print(name, sizes);
   }
-  print("Total", total);
+  for (const name in totals) print(name, totals[name]);
 }
 
 const types = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json",
   ".wasm": "application/wasm",
 };
 

@@ -4,13 +4,21 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui;
-use js_sys::Uint8Array;
+use js_sys::{Promise, Uint8Array};
+use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_photo::DecodedPhoto;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::film::{self, Film};
 use crate::photo;
 use crate::start::element;
+
+#[wasm_bindgen(module = "/web/data.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = fetchData)]
+    fn fetch_data(name: &str) -> Promise;
+}
 
 /// Longest side of the plain preview, in pixels.
 const MAX_PREVIEW_SIDE: usize = 2048;
@@ -50,12 +58,58 @@ struct OpenPhoto {
     open_ms: f64,
 }
 
+/// The film simulation. It does not depend on whether a photo is open.
+enum FilmState {
+    Loading,
+    /// The files have arrived. Preparing the film blocks the page, so it waits
+    /// until the next update and lets this state appear first.
+    Preparing {
+        files: film::Files,
+        load_ms: f64,
+    },
+    Ready {
+        film: Box<Film>,
+        load_ms: f64,
+        /// How long preparing the film blocked the page.
+        prepare_ms: f64,
+    },
+    Failed(String),
+}
+
+impl FilmState {
+    fn status(&self) -> String {
+        match self {
+            Self::Loading => "Loading the film data…".into(),
+            Self::Preparing { .. } => "Preparing the film…".into(),
+            Self::Ready {
+                film,
+                load_ms,
+                prepare_ms,
+            } => format!(
+                "Film ready: {}. Loaded in {load_ms:.0} ms, prepared in {prepare_ms:.0} ms",
+                film.name()
+            ),
+            Self::Failed(error) => {
+                format!("The film look is not available. {error}. Reload the page to try again.")
+            }
+        }
+    }
+}
+
+type LoadedFiles = Rc<RefCell<Option<Result<film::Files, String>>>>;
+
 pub struct App {
     input: web_sys::HtmlInputElement,
     chosen: Rc<RefCell<Chosen>>,
     state: State,
+    /// The edit settings. Exposure is `camera.exposure_compensation_ev`.
+    params: RuntimeParams,
+    film: FilmState,
+    loaded_files: LoadedFiles,
+    load_start: f64,
     /// Last text given to screen readers, which cannot read the canvas.
     announced: String,
+    announced_film: String,
     _on_change: Closure<dyn FnMut()>,
 }
 
@@ -90,11 +144,27 @@ impl App {
             }
         });
         input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
+
+        let load_start = now_ms();
+        let loaded_files = LoadedFiles::default();
+        wasm_bindgen_futures::spawn_local({
+            let (loaded_files, ctx) = (loaded_files.clone(), cc.egui_ctx.clone());
+            async move {
+                let files = load_film_files().await;
+                *loaded_files.borrow_mut() = Some(files);
+                ctx.request_repaint();
+            }
+        });
         Self {
             input,
             chosen,
             state: State::Empty,
+            params: RuntimeParams::default(),
+            film: FilmState::Loading,
+            loaded_files,
+            load_start,
             announced: String::new(),
+            announced_film: String::new(),
             _on_change: on_change,
         }
     }
@@ -110,6 +180,33 @@ impl App {
             (Some(Event::Read(name, Err(error))), _) => State::Failed(failure(&name, &error)),
             (None, State::Decoding(name, bytes)) => open(ctx, name, bytes),
             (None, state) => state,
+        };
+    }
+
+    fn advance_film(&mut self, ctx: &egui::Context) {
+        let loaded = self.loaded_files.borrow_mut().take();
+        self.film = match (
+            loaded,
+            std::mem::replace(&mut self.film, FilmState::Loading),
+        ) {
+            (Some(Ok(files)), _) => {
+                ctx.request_repaint();
+                let load_ms = now_ms() - self.load_start;
+                FilmState::Preparing { files, load_ms }
+            }
+            (Some(Err(error)), _) => FilmState::Failed(error),
+            (None, FilmState::Preparing { files, load_ms }) => {
+                let start = now_ms();
+                match Film::new(files, &self.params) {
+                    Ok(film) => FilmState::Ready {
+                        film: Box::new(film),
+                        load_ms,
+                        prepare_ms: now_ms() - start,
+                    },
+                    Err(error) => FilmState::Failed(format!("Could not prepare the film: {error}")),
+                }
+            }
+            (None, film) => film,
         };
     }
 
@@ -129,7 +226,9 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.advance(ctx);
+        self.advance_film(ctx);
         let status = self.status();
+        let film_status = self.film.status();
 
         egui::TopBottomPanel::top("controls").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -140,6 +239,13 @@ impl eframe::App for App {
                     ui.label(&status);
                 }
             });
+        });
+        egui::TopBottomPanel::bottom("film").show(ctx, |ui| {
+            if matches!(self.film, FilmState::Failed(_)) {
+                show_error(ui, &film_status);
+            } else {
+                ui.label(&film_status);
+            }
         });
         egui::CentralPanel::default().show(ctx, |ui| match &self.state {
             State::Open(open) => {
@@ -153,12 +259,7 @@ impl eframe::App for App {
                         .max_size(ui.available_size()),
                 );
             }
-            State::Failed(error) => {
-                egui::Frame::new()
-                    .fill(ERROR_FILL)
-                    .inner_margin(12)
-                    .show(ui, |ui| ui.colored_label(egui::Color32::WHITE, error));
-            }
+            State::Failed(error) => show_error(ui, error),
             State::Empty | State::Reading(_) | State::Decoding(..) => {}
         });
 
@@ -169,11 +270,45 @@ impl eframe::App for App {
             },
             _ => status,
         };
-        if self.announced != announcement {
-            element("status").set_text_content(Some(&announcement));
-            self.announced = announcement;
-        }
+        announce("status", &mut self.announced, announcement);
+        announce("film-status", &mut self.announced_film, film_status);
     }
+}
+
+fn show_error(ui: &mut egui::Ui, error: &str) {
+    egui::Frame::new()
+        .fill(ERROR_FILL)
+        .inner_margin(12)
+        .show(ui, |ui| ui.colored_label(egui::Color32::WHITE, error));
+}
+
+/// Give changed text to screen readers.
+fn announce(id: &str, announced: &mut String, text: String) {
+    if *announced != text {
+        element(id).set_text_content(Some(&text));
+        *announced = text;
+    }
+}
+
+/// Download the film data files at the same time.
+async fn load_film_files() -> Result<film::Files, String> {
+    // Creating every `JsFuture` first also handles every failed download.
+    let downloads = film::required_files().map(|name| {
+        let download = JsFuture::from(fetch_data(&name));
+        (name, download)
+    });
+    let mut files = film::Files::new();
+    for (name, download) in downloads {
+        let bytes = download.await.map_err(|error| {
+            let reason = error.dyn_ref::<js_sys::Error>().map_or_else(
+                || "unknown error".into(),
+                |error| String::from(error.message()),
+            );
+            format!("Could not download {name}: {reason}")
+        })?;
+        files.insert(name, Uint8Array::new(&bytes).to_vec());
+    }
+    Ok(files)
 }
 
 fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>) -> State {

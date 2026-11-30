@@ -4,7 +4,7 @@
 // target/web/screenshots.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 
-import { serve, siteDirectory } from "../web.mjs";
+import { dataFiles, serve, siteDirectory } from "../web.mjs";
 
 const PATCH = 128;
 const ERROR_FILL = [110, 24, 24];
@@ -99,15 +99,18 @@ function find(image, color) {
   return { count, x, y, actual: [...image.data.subarray(start, start + 3)] };
 }
 
-async function expectColors(page, name, colors) {
+// `filmError` says whether the film data error must be on screen too.
+async function expectColors(page, name, colors, filmError = false) {
+  let image;
   let found;
   // The status text can change just before the new frame is on screen.
   for (let attempt = 0; attempt < 20; attempt++) {
-    const image = await screenshot(page, name);
+    image = await screenshot(page, name);
     found = colors.map((color) => find(image, color));
     // Pixels at the patch edges are a mix of two colors.
     if (found.every(({ count }) => count >= PATCH * PATCH * 0.95)) {
-      assert.equal(find(image, ERROR_FILL).count, 0, "an error is on screen");
+      const errorShown = find(image, ERROR_FILL).count > 1000;
+      assert.equal(errorShown, filmError, "wrong film data error on screen");
       break;
     }
     await page.waitForTimeout(250);
@@ -118,11 +121,32 @@ async function expectColors(page, name, colors) {
   for (const { count } of found) {
     assert.ok(count >= PATCH * PATCH * 0.95 && count <= PATCH * PATCH * 1.05, "wrong patch size");
   }
-  const [a, b, c, d] = found;
-  for (const [from, to, dx, dy] of [[a, b, PATCH, 0], [a, c, 0, PATCH], [a, d, PATCH, PATCH]]) {
-    assert.ok(Math.abs(to.x - from.x - dx) <= 1, "wrong patch position");
-    assert.ok(Math.abs(to.y - from.y - dy) <= 1, "wrong patch position");
+  // Text can contain the same gray as a patch, so its pixels are not used to
+  // find that patch. The first color is never in text. From there, check every
+  // pixel of each patch except its 1-pixel edge.
+  const left = found[0].x - PATCH / 2;
+  const top = found[0].y - PATCH / 2;
+  for (const [i, color] of colors.entries()) {
+    const patchLeft = left + (i % 2) * PATCH;
+    const patchTop = top + Math.floor(i / 2) * PATCH;
+    for (let y = patchTop + 1; y < patchTop + PATCH - 1; y++) {
+      for (let x = patchLeft + 1; x < patchLeft + PATCH - 1; x++) {
+        const start = (y * image.width + x) * 4;
+        const actual = [...image.data.subarray(start, start + 3)];
+        assert.ok(
+          color.every((value, c) => Math.abs(actual[c] - value) <= 1),
+          `patch ${i + 1} is ${actual} at (${x}, ${y}), expected ${color}`,
+        );
+      }
+    }
   }
+}
+
+// Wait until the film has loaded or failed, and return what the page says.
+async function filmStatus(page, text) {
+  const status = page.locator("#film-status", { hasText: text });
+  await status.waitFor({ state: "attached" });
+  return status.textContent();
 }
 
 // Open a file as a person does, with the button and the browser's file picker.
@@ -232,6 +256,39 @@ async function expectMessage(server, name, text, { host, prepare, check, allowed
   console.log(`${name}: ok`);
 }
 
+// Check that a film data file that cannot be used is named in the error, and
+// that a photo still opens with its plain preview.
+async function expectFilmError(name, server, file, reason, { fail, allowedErrors = [] } = {}) {
+  const origin = address(server);
+  const { context, page, requests, errors } = await openContext();
+  if (fail) await page.route(`**/data/${file}`, (route) => route.abort("connectionfailed"));
+  await page.goto(origin);
+  const status = await filmStatus(page, "The film look is not available");
+  console.log(`${name}: ${status}`);
+  assert.ok(status.includes(file), "the error does not name the file");
+  assert.match(status, reason);
+  assert.match(status, /Reload the page/);
+  const requestsAtStart = requests.length;
+  await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+  await expectColors(page, name, PNG_COLORS, true);
+  assert.deepEqual(requests.slice(requestsAtStart), [], "opening a photo made a request");
+  assert.deepEqual(outsideRequests(requests, origin), []);
+  assert.equal(errors.length, allowedErrors.length, errors.join("\n"));
+  for (const [i, allowed] of allowedErrors.entries()) assert.match(errors[i], allowed);
+  await context.close();
+}
+
+// Serve a copy of the site after `change` has changed its data directory.
+async function serveChanged(name, change) {
+  const site = join(files, name);
+  cpSync(siteDirectory(true), site, { recursive: true });
+  change(join(site, "data"));
+  const server = await serve(site, 0);
+  changedServers.push(server);
+  return server;
+}
+const changedServers = [];
+
 try {
   console.log(`Chrome ${browser.version()}`);
 
@@ -278,6 +335,13 @@ try {
   await page.getByText("Loading the editor").waitFor({ state: "hidden" });
   await page.locator("#status", { hasText: "Open a PNG or TIFF photo" }).waitFor({ state: "attached" });
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+  const film = await filmStatus(page, "Film ready");
+  console.log(film);
+  assert.match(film, /Gold 200.*Portra Endura/);
+  const dataRequests = requests
+    .map(({ url }) => new URL(url).pathname)
+    .filter((path) => path.startsWith("/data/"));
+  assert.deepEqual(dataRequests.sort(), dataFiles.map((name) => `/data/${name}`).sort());
   const requestsAtStart = requests.length;
   assert.ok(requestsAtStart > 0);
 
@@ -317,10 +381,28 @@ try {
   assert.deepEqual(requests.slice(requestsAtStart), [], "opening photos made a request");
   await context.close();
   console.log(`Requests: ${requests.map(({ url }) => new URL(url).pathname).join(" ")}`);
+
+  const filters = "filters/neutral_print_filters.json";
+  const missing = await serveChanged("missing", (data) => rmSync(join(data, filters)));
+  await expectFilmError("film-data-missing", missing, filters, /status 404/, {
+    allowedErrors: [/^Failed to load resource: .*404/],
+  });
+  const lut = "luts/spectral_upsampling/irradiance_xy_tc.npy";
+  const cutShort = await serveChanged("damaged", (data) => {
+    const bytes = readFileSync(join(data, lut));
+    writeFileSync(join(data, lut), bytes.subarray(0, bytes.length / 2));
+  });
+  await expectFilmError("film-data-damaged", cutShort, lut, /Could not prepare the film/);
+  const profile = "profiles/kodak_gold_200.json";
+  await expectFilmError("film-data-failed-download", software, profile, /Could not download/, {
+    fail: true,
+    allowedErrors: [/^Failed to load resource: net::ERR_CONNECTION_FAILED/],
+  });
   console.log("All browser tests passed");
 } finally {
   await browser.close();
   normal.close();
   software.close();
+  for (const server of changedServers) server.close();
   rmSync(files, { recursive: true });
 }
