@@ -331,37 +331,12 @@ try {
 
   const origin = address(software);
   const { context, page, requests, errors } = await openContext();
-  const cdp = await context.newCDPSession(page);
-  await cdp.send("Profiler.enable");
-  await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
-  await cdp.send("Profiler.start");
   await page.goto(origin);
   await page.getByText("Loading the editor").waitFor({ state: "hidden" });
   await page.locator("#status", { hasText: "Open a PNG or TIFF photo" }).waitFor({ state: "attached" });
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
   const film = await filmStatus(page, "Film ready");
   console.log(film);
-  {
-    const { profile } = await cdp.send("Profiler.stop");
-    const self = new Map();
-    const inclusive = new Map();
-    const nodes = new Map(profile.nodes.map((n) => [n.id, n]));
-    const parent = new Map();
-    for (const n of profile.nodes) for (const child of n.children ?? []) parent.set(child, n.id);
-    for (const [i, id] of profile.samples.entries()) {
-      const ms = profile.timeDeltas[i] / 1000;
-      const label = (n) => `${n.callFrame.functionName}`.slice(0, 150);
-      self.set(label(nodes.get(id)), (self.get(label(nodes.get(id))) ?? 0) + ms);
-      const seen = new Set();
-      for (let at = id; at !== undefined; at = parent.get(at)) seen.add(label(nodes.get(at)));
-      for (const name of seen) inclusive.set(name, (inclusive.get(name) ?? 0) + ms);
-    }
-    for (const [kind, map, count] of [["self", self, 16], ["total", inclusive, 45]]) {
-      for (const [name, ms] of [...map].sort((a, b) => b[1] - a[1]).slice(0, count)) {
-        console.log("PROFILE", kind, ms.toFixed(0), name);
-      }
-    }
-  }
   assert.match(film, /Gold 200.*Portra Endura/);
   const dataRequests = requests
     .map(({ url }) => new URL(url).pathname)
