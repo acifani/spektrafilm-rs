@@ -29,10 +29,8 @@ pub fn required_files() -> [String; 4] {
 }
 
 pub struct Film {
-    /// Kept because some settings need a new pipeline. With the default
-    /// settings, exposure compensation is one of them.
-    #[allow(dead_code)]
-    files: Files,
+    /// To change only the exposure, use `Pipeline::set_exposure_compensation`.
+    /// It does not need the files.
     pub pipeline: Pipeline,
 }
 
@@ -43,7 +41,7 @@ impl Film {
         let film = load_profile_by_name(&files, FILM).map_err(|error| error.to_string())?;
         let paper = load_profile_by_name(&files, PAPER).map_err(|error| error.to_string())?;
         let pipeline = Pipeline::new_with_spectral(film, paper, params.clone(), &files)?;
-        Ok(Self { files, pipeline })
+        Ok(Self { pipeline })
     }
 
     /// The film and paper, for example "Kodak Gold 200 on Kodak Portra Endura".

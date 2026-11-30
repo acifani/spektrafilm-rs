@@ -141,6 +141,29 @@ impl Pipeline {
         self.params = params;
         self
     }
+
+    /// Change `camera.exposure_compensation_ev`. The result is bit-identical
+    /// to a new pipeline that differs only in this setting, without the cost
+    /// of building one. To change any other setting, build a new pipeline.
+    ///
+    /// During setup, only the print exposure factor depends on this setting,
+    /// and it is always calculated again here. The other uses are in rendering,
+    /// which reads the setting from `params`.
+    pub fn set_exposure_compensation(&mut self, ev: f32) {
+        self.params.camera.exposure_compensation_ev = ev;
+        // `Pipeline::new` builds no upsampler, and its factor is always 1.
+        if self.tc_lut.is_some() || self.mallett_core.is_some() {
+            self.print_exposure_factor = print_exposure_factor(
+                &self.film,
+                &self.params,
+                self.tc_lut.as_ref(),
+                self.mallett_core.as_ref(),
+                &self.front_illuminant,
+                &self.print_illuminant,
+                &print_sensitivity(&self.print),
+            );
+        }
+    }
 }
 
 impl Pipeline {
@@ -330,44 +353,8 @@ impl Pipeline {
             y_neutral_f64 + params.enlarger.y_filter_shift as f64,
         );
 
-        // Midgray sensor raw for the print-exposure normalization — always in
-        // sRGB (Python `_rgb_to_film_raw` default), through whichever upsampler
-        // is active. `scale` folds the EV compensation for the `_comp` branch.
-        let midgray_raw = |scale: f64| -> [f64; 3] {
-            if let Some(lut) = &tc_lut {
-                enlarger::midgray_raw_hanatos(
-                    lut,
-                    select_illuminant(&front_illuminant),
-                    params.settings.use_cat16,
-                    scale,
-                )
-            } else {
-                let core = mallett_core
-                    .as_ref()
-                    .expect("one upsampler is always built");
-                let m = crate::mallett::film_matrix(core, "sRGB");
-                let g = 0.184 * scale;
-                crate::mallett::apply(&m, [g, g, g])
-            }
-        };
-
-        // Compute midgray spectral density (gray card through full filming path)
-        let density_spectral_midgray =
-            enlarger::midgray_density_spectral_from_raw(midgray_raw(1.0), &film, &params);
-
         // Print sensitivity: Python `sensitivity = np.nan_to_num(10 ** log_sensitivity)` — f64 with NaN→0.
-        let print_log_sens = print.log_sensitivity_f64();
-        let print_sensitivity: Vec<[f64; 3]> = print_log_sens
-            .iter()
-            .map(|row| {
-                let mut out = [0.0f64; 3];
-                for c in 0..3 {
-                    let v = 10.0f64.powf(row[c]);
-                    out[c] = if v.is_nan() { 0.0 } else { v };
-                }
-                out
-            })
-            .collect();
+        let print_sensitivity = print_sensitivity(&print);
 
         // Constant enlarger preflash exposure (Python `_compute_raw_preflash`):
         // film base density lit by the preflash-filtered illuminant, integrated
@@ -381,55 +368,15 @@ impl Pipeline {
             &print_sensitivity,
         );
 
-        // Print exposure normalization — mirror Python's
-        // `_compute_exposure_factor_midgray` in
-        // `spektrafilm/runtime/stages/printing.py`. There are two
-        // candidate factors:
-        //   * `factor_midgray`     = 1 / geomean(raw_midgray)
-        //   * `factor_midgray_comp`= 1 / geomean(raw_midgray_with_neg_EV)
-        // and four flag combinations of
-        // `enlarger.normalize_print_exposure` × `enlarger.print_exposure_compensation`.
-        //
-        // With both flags ON (defaults) and no EV compensation,
-        // Python returns `factor_midgray_comp == 1.0`. Rust used to
-        // unconditionally apply `factor_midgray` here, which biased
-        // the print exposure by ~3% on every render and was the root
-        // cause of the residual Python-parity drift in the print stage.
-        let factor_midgray = enlarger::compute_exposure_factor(
-            &density_spectral_midgray,
+        let print_exposure_factor = print_exposure_factor(
+            &film,
+            &params,
+            tc_lut.as_ref(),
+            mallett_core.as_ref(),
+            &front_illuminant,
             &print_illuminant,
             &print_sensitivity,
         );
-        // Python builds `density_spectral_midgray_comp` whenever
-        // `print_exposure_compensation` is on — even when EV == 0, in
-        // which case `rgb_midgray_comp = rgb_midgray * 2^0` and so
-        // `factor_midgray_comp == factor_midgray`. We have to mirror
-        // that (NOT short-circuit to 1.0) because the
-        // `factor_midgray_comp` branch is what gets returned by default.
-        let factor_midgray_comp = if !params.enlarger.print_exposure_compensation {
-            1.0
-        } else if params.camera.exposure_compensation_ev == 0.0 {
-            factor_midgray
-        } else {
-            // Python: `rgb_midgray_comp = rgb_midgray * 2 ** exposure_compensation_ev`.
-            let scale = 2.0f64.powf(params.camera.exposure_compensation_ev as f64);
-            let density_spectral_midgray_comp =
-                enlarger::midgray_density_spectral_from_raw(midgray_raw(scale), &film, &params);
-            enlarger::compute_exposure_factor(
-                &density_spectral_midgray_comp,
-                &print_illuminant,
-                &print_sensitivity,
-            )
-        };
-        let print_exposure_factor = match (
-            params.enlarger.normalize_print_exposure,
-            params.enlarger.print_exposure_compensation,
-        ) {
-            (true, true) => factor_midgray_comp,
-            (true, false) => factor_midgray,
-            (false, true) => factor_midgray_comp / factor_midgray,
-            (false, false) => 1.0,
-        };
 
         tracing::info!(
             method = params.settings.rgb_to_raw_method,
@@ -1258,6 +1205,95 @@ impl Pipeline {
                 .for_each(|v| *v = (*v).clamp(zero, one));
         }
         rgb
+    }
+}
+
+fn print_sensitivity(print: &Profile) -> Vec<[f64; 3]> {
+    print
+        .log_sensitivity_f64()
+        .iter()
+        .map(|row| {
+            let mut out = [0.0f64; 3];
+            for c in 0..3 {
+                let v = 10.0f64.powf(row[c]);
+                out[c] = if v.is_nan() { 0.0 } else { v };
+            }
+            out
+        })
+        .collect()
+}
+
+/// Print exposure normalization — mirror Python's
+/// `_compute_exposure_factor_midgray` in
+/// `spektrafilm/runtime/stages/printing.py`. There are two
+/// candidate factors:
+///   * `factor_midgray`     = 1 / geomean(raw_midgray)
+///   * `factor_midgray_comp`= 1 / geomean(raw_midgray_with_neg_EV)
+/// and four flag combinations of
+/// `enlarger.normalize_print_exposure` × `enlarger.print_exposure_compensation`.
+///
+/// With both flags ON (defaults) and no EV compensation,
+/// Python returns `factor_midgray_comp == 1.0`. Rust used to
+/// unconditionally apply `factor_midgray` here, which biased
+/// the print exposure by ~3% on every render and was the root
+/// cause of the residual Python-parity drift in the print stage.
+fn print_exposure_factor(
+    film: &Profile,
+    params: &RuntimeParams,
+    tc_lut: Option<&TcLut>,
+    mallett_core: Option<&[[f64; 3]; 3]>,
+    front_illuminant: &str,
+    print_illuminant: &[f64],
+    print_sensitivity: &[[f64; 3]],
+) -> f64 {
+    // Midgray sensor raw for the print-exposure normalization — always in
+    // sRGB (Python `_rgb_to_film_raw` default), through whichever upsampler
+    // is active. `scale` folds the EV compensation for the `_comp` branch.
+    let midgray_raw = |scale: f64| -> [f64; 3] {
+        if let Some(lut) = tc_lut {
+            enlarger::midgray_raw_hanatos(
+                lut,
+                select_illuminant(front_illuminant),
+                params.settings.use_cat16,
+                scale,
+            )
+        } else {
+            let core = mallett_core.expect("one upsampler is always built");
+            let m = crate::mallett::film_matrix(core, "sRGB");
+            let g = 0.184 * scale;
+            crate::mallett::apply(&m, [g, g, g])
+        }
+    };
+    // Factor for a gray card that goes through the full filming path.
+    let factor = |scale: f64| {
+        let density_spectral =
+            enlarger::midgray_density_spectral_from_raw(midgray_raw(scale), film, params);
+        enlarger::compute_exposure_factor(&density_spectral, print_illuminant, print_sensitivity)
+    };
+
+    let factor_midgray = factor(1.0);
+    // Python builds `density_spectral_midgray_comp` whenever
+    // `print_exposure_compensation` is on — even when EV == 0, in
+    // which case `rgb_midgray_comp = rgb_midgray * 2^0` and so
+    // `factor_midgray_comp == factor_midgray`. We have to mirror
+    // that (NOT short-circuit to 1.0) because the
+    // `factor_midgray_comp` branch is what gets returned by default.
+    let factor_midgray_comp = if !params.enlarger.print_exposure_compensation {
+        1.0
+    } else if params.camera.exposure_compensation_ev == 0.0 {
+        factor_midgray
+    } else {
+        // Python: `rgb_midgray_comp = rgb_midgray * 2 ** exposure_compensation_ev`.
+        factor(2.0f64.powf(params.camera.exposure_compensation_ev as f64))
+    };
+    match (
+        params.enlarger.normalize_print_exposure,
+        params.enlarger.print_exposure_compensation,
+    ) {
+        (true, true) => factor_midgray_comp,
+        (true, false) => factor_midgray,
+        (false, true) => factor_midgray_comp / factor_midgray,
+        (false, false) => 1.0,
     }
 }
 
