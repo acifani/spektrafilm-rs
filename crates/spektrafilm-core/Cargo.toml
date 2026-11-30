@@ -32,3 +32,4 @@ image.workspace = true
 [dev-dependencies]
 pollster = "0.4"
 spektrafilm-gpu = { workspace = true, features = ["wgpu-backend"] }
+wgpu.workspace = true

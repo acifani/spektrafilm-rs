@@ -7,11 +7,20 @@ use std::borrow::Cow;
 use spektrafilm_math::image::ImageBuf;
 
 #[cfg(feature = "wgpu-backend")]
+mod preview;
+
+#[cfg(feature = "wgpu-backend")]
 pub use crate::gpu_device::GpuError;
 #[cfg(feature = "wgpu-backend")]
 use crate::gpu_device::{CachedPipeline, GpuDevice, PendingRead};
+#[cfg(feature = "wgpu-backend")]
+pub use crate::gpu_limits::GpuRequirements;
+#[cfg(feature = "wgpu-backend")]
+use crate::gpu_limits::{LARGE_WORKGROUP, Work};
 #[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 use crate::{ComputeBackend, Lut3D, cpu_backend};
+#[cfg(feature = "wgpu-backend")]
+pub use preview::{PendingPreview, PreviewTexture};
 
 /// Borrow a `&[Scalar]` as `&[f32]` for GPU upload.
 /// Zero-copy in f32 mode; allocates a converted Vec in f64 mode.
@@ -21,17 +30,11 @@ fn scalars_to_f32(v: &[spektrafilm_math::precision::Scalar]) -> std::borrow::Cow
     std::borrow::Cow::Borrowed(v)
 }
 
-/// FIR Gaussian-blur half-width `ceil(3σ)`, hard-capped so a pathological σ
-/// can never build a multi-thousand-tap kernel that hangs the GPU (a
-/// monster kernel froze the display once). Callers that need a blur wider
-/// than this must downsample first (the diffusion filter does). 256 → at
-/// most a 513-tap separable kernel; well above any legitimate σ here
-/// (halation tops out at tens of pixels).
-const MAX_BLUR_RADIUS: u32 = 256;
-
+/// FIR Gaussian-blur half-width `ceil(3σ)`, up to `MAX_BLUR_RADIUS`.
+#[cfg(feature = "wgpu-backend")]
 #[inline]
 fn fir_blur_radius(sigma: f32) -> u32 {
-    ((3.0_f32 * sigma).ceil() as u32).min(MAX_BLUR_RADIUS)
+    ((3.0_f32 * sigma).ceil() as u32).min(crate::MAX_BLUR_RADIUS)
 }
 
 #[cfg(all(feature = "wgpu-backend", feature = "precision-f64"))]
@@ -161,10 +164,10 @@ impl WgpuBackend {
         limits.max_compute_workgroups_per_dimension =
             adapter_limits.max_compute_workgroups_per_dimension;
         limits.max_bind_groups = adapter_limits.max_bind_groups.max(limits.max_bind_groups);
-        // Our per-pixel shaders use `@workgroup_size(1024)` so the
-        // dispatch grid stays under the 65535-per-dimension limit even
-        // for 30+ MP images. The default Limits cap workgroup
-        // invocations at 256, so we have to lift that here too.
+        // Our per-pixel shaders use `@workgroup_size(1024)` where the device
+        // allows it, so the dispatch grid stays under the
+        // 65535-per-dimension limit even for 30+ MP images. The default
+        // Limits cap workgroup invocations at 256, so we lift that here too.
         limits.max_compute_invocations_per_workgroup =
             adapter_limits.max_compute_invocations_per_workgroup;
         limits.max_compute_workgroup_size_x = adapter_limits.max_compute_workgroup_size_x;
@@ -202,10 +205,96 @@ impl WgpuBackend {
         Ok(Self::from_device(device, queue))
     }
 
-    fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+    /// Use a device that the caller created, for example one that also draws
+    /// the interface. Its limits are checked before each render.
+    ///
+    /// The engine's work has its own error scopes. They are always closed before
+    /// a call returns, even if it panics.
+    ///
+    /// - **In a browser**, use the device on one thread. Errors from the
+    ///   engine's work and from the caller's work then stay apart. wgpu 24
+    ///   cannot report a lost device here, so watch for one and call
+    ///   [`WgpuBackend::report_device_lost`].
+    /// - **On native**, all threads share the device's error scopes. While one
+    ///   thread calls the engine or polls one of its futures, no other thread
+    ///   may use the device outside the engine. Otherwise, the engine can take
+    ///   that thread's errors, or close its scopes. Calls to the engine itself
+    ///   take turns. The engine also replaces the device's lost-device callback,
+    ///   so do not set another one. Use [`WgpuBackend::device_lost`] instead.
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self {
             device: GpuDevice::new(device, queue),
         }
+    }
+
+    /// The limits and features that a new device needs, to render an image of
+    /// this size with any settings. Request at least these. The size is the one
+    /// after `io.upscale_factor` is applied.
+    pub fn requirements(width: u32, height: u32) -> GpuRequirements {
+        Work::any_settings(width, height).requirements()
+    }
+
+    /// If the device was lost, return the error. This does not wait. On native,
+    /// wgpu reports a loss only while something polls the device.
+    pub fn device_lost(&self) -> Option<GpuError> {
+        self.device.lost_error()
+    }
+
+    /// Tell the engine that the device was lost. Later renders return
+    /// [`GpuError::DeviceLost`], and so does any read that is still waiting.
+    ///
+    /// A web page must call this. wgpu 24 drops its own lost-device callback in
+    /// browsers, and WebGPU's error scopes do not report a loss. Run this
+    /// before the device is created:
+    ///
+    /// ```js
+    /// export const deviceLost = new Promise((resolve) => {
+    ///   if (!globalThis.GPUAdapter) return;
+    ///   const requestDevice = GPUAdapter.prototype.requestDevice;
+    ///   GPUAdapter.prototype.requestDevice = async function (...args) {
+    ///     const device = await requestDevice.apply(this, args);
+    ///     device.lost.then(({ reason, message }) => resolve(`${reason}: ${message}`));
+    ///     return device;
+    ///   };
+    /// });
+    /// ```
+    ///
+    /// Then wait for `deviceLost`, and pass its text to this function.
+    pub fn report_device_lost(&self, reason: &str) {
+        self.device.report_lost(reason);
+    }
+
+    /// Check that the device can render `chain`, to a texture if `preview` is
+    /// true.
+    fn check_chain(
+        &self,
+        chain: &crate::FilmChainParams<'_>,
+        preview: bool,
+    ) -> Result<(), GpuError> {
+        if let Some(error) = self.device.lost_error() {
+            return Err(error);
+        }
+        let image = chain.image;
+        // Each value in these tables is an f32 on the GPU.
+        let color_table = match &chain.front {
+            crate::FrontPass::Hanatos2025 { tc_lut, .. } => tc_lut.data.len(),
+            crate::FrontPass::Mallett2019 { .. } => 0,
+        };
+        let gamut_table = chain.gamut.as_ref().map_or(0, |gamut| gamut.cmax.len());
+        Work {
+            width: image.width,
+            height: image.height,
+            highlight_boost: chain.highlight_boost.is_some(),
+            preview,
+            largest_table: color_table.max(gamut_table) as u64 * 4,
+        }
+        .check(&self.device.limits())?;
+        if image.data.len() != image.pixel_count() * 3 {
+            return Err(GpuError::Unsupported(
+                "the image's data does not match its size".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -288,7 +377,7 @@ impl WgpuBackend {
             });
 
             // Dispatch
-            let workgroup_size = 1024u32;
+            let workgroup_size = self.device.workgroup_size;
             let num_workgroups = (n_pixels + workgroup_size - 1) / workgroup_size;
 
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -699,7 +788,9 @@ impl WgpuBackend {
     /// Render the film chain, and block until the image is ready.
     pub fn run_film_chain(&self, p: &crate::FilmChainParams<'_>) -> ImageBuf {
         let start = std::time::Instant::now();
-        let pending = self.start_film_chain(p);
+        let pending = self
+            .start_film_chain(p)
+            .unwrap_or_else(|error| panic!("GPU work failed: {error}"));
         let setup_ms = start.elapsed().as_secs_f32() * 1000.0;
         let image = self.wait(pending.read());
         tracing::debug!(
@@ -716,9 +807,21 @@ impl WgpuBackend {
 impl WgpuBackend {
     /// Start to render the film chain and read its result back. This does not
     /// block. [`PendingImage::read`] returns the image, or any error.
-    pub fn start_film_chain(&self, p: &crate::FilmChainParams<'_>) -> PendingImage {
+    ///
+    /// If the device was lost, or if its limits are too low, this returns an
+    /// error and starts no work.
+    pub fn start_film_chain(
+        &self,
+        p: &crate::FilmChainParams<'_>,
+    ) -> Result<PendingImage, GpuError> {
+        self.check_chain(p, false)?;
+        Ok(self.submit_film_chain(p))
+    }
+
+    /// `start_film_chain`, without checking the device first.
+    fn submit_film_chain(&self, p: &crate::FilmChainParams<'_>) -> PendingImage {
         let read = self.device.submit_and_read(|| {
-            let (mut encoder, output) = self.encode_film_chain(p);
+            let (mut encoder, output) = self.encode_film_chain(p, true);
             // Zero-copy path: if the output buffer can be mapped, read it
             // directly. Otherwise, copy it into a buffer that can be.
             let target = if self.device.can_map_storage() {
@@ -751,10 +854,12 @@ impl WgpuBackend {
     /// The image is uploaded once, at the start.
     ///
     /// Returns the commands, which are not submitted yet, and the buffer that
-    /// will hold the final image as packed f32 RGB.
+    /// will hold the final image as packed f32 RGB. If `map_output` is true, the
+    /// buffer can be mapped, on devices that allow it.
     fn encode_film_chain(
         &self,
         p: &crate::FilmChainParams<'_>,
+        map_output: bool,
     ) -> (wgpu::CommandEncoder, wgpu::Buffer) {
         // Pull all references into locals so the existing body below
         // doesn't need a rewrite — only the param sources change.
@@ -833,7 +938,7 @@ impl WgpuBackend {
             let mut usage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC;
-            if mappable {
+            if mappable && map_output {
                 usage |= wgpu::BufferUsages::MAP_READ;
             }
             self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1097,7 +1202,7 @@ impl WgpuBackend {
         );
 
         // ── Build bind groups (per dispatch, but no buffer creation) ─────
-        let workgroup_size = 1024u32;
+        let workgroup_size = self.device.workgroup_size;
 
         // Front pass: hanatos (params + rgb_in + tc_lut + raw_out) or mallett
         // (params + rgb_in + raw_out). The tc_lut buffer rides along in the
@@ -1643,11 +1748,20 @@ impl WgpuBackend {
             })
             .collect();
         self.device.pipeline(shader_source, || {
+            let size = self.device.workgroup_size;
+            let source = if size == LARGE_WORKGROUP {
+                Cow::Borrowed(shader_source)
+            } else {
+                Cow::Owned(shader_source.replace(
+                    &format!("@workgroup_size({LARGE_WORKGROUP})"),
+                    &format!("@workgroup_size({size})"),
+                ))
+            };
             let shader = self
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("compute_shader"),
-                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
+                    source: wgpu::ShaderSource::Wgsl(source),
                 });
             let layout = self
                 .device
@@ -1672,7 +1786,11 @@ impl WgpuBackend {
                     compilation_options: Default::default(),
                     cache: None,
                 });
-            CachedPipeline { pipeline, layout }
+            CachedPipeline {
+                pipeline,
+                layout,
+                workgroup_size: self.device.workgroup_size,
+            }
         })
     }
 }
@@ -3052,7 +3170,7 @@ impl DiffusionState {
             });
             pass.set_pipeline(&job.pipeline.pipeline);
             pass.set_bind_group(0, &job.bg, &[]);
-            pass.dispatch_workgroups(n.div_ceil(1024), 1, 1);
+            pass.dispatch_workgroups(n.div_ceil(job.pipeline.workgroup_size), 1, 1);
         };
 
         // Zero the accumulator (add_scaled_per_channel has no clear).
@@ -3410,7 +3528,11 @@ impl HighlightBoostState {
         });
         pass.set_pipeline(&self.boost.pipeline.pipeline);
         pass.set_bind_group(0, &self.boost.bg, &[]);
-        pass.dispatch_workgroups(self.n_values.div_ceil(1024), 1, 1);
+        pass.dispatch_workgroups(
+            self.n_values.div_ceil(self.boost.pipeline.workgroup_size),
+            1,
+            1,
+        );
     }
 }
 
@@ -3428,7 +3550,7 @@ impl InplaceUnaryState {
         });
         pass.set_pipeline(&self.job.pipeline.pipeline);
         pass.set_bind_group(0, &self.job.bg, &[]);
-        pass.dispatch_workgroups(n_pixels.div_ceil(1024), 1, 1);
+        pass.dispatch_workgroups(n_pixels.div_ceil(self.job.pipeline.workgroup_size), 1, 1);
     }
 }
 

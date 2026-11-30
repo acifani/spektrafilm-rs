@@ -2,6 +2,7 @@ pub mod color_reference;
 pub mod data;
 pub mod data_source;
 pub mod enlarger;
+mod film_chain_check;
 pub mod gamut_compression;
 pub mod input_gamut;
 pub mod mallett;

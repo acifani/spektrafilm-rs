@@ -18,6 +18,17 @@ pub fn pixel_size_um(film_format_mm: f32, width: u32, height: u32) -> f32 {
     film_format_mm * 1000.0 / width.max(height) as f32
 }
 
+/// The metering methods. Any other name leaves the exposure unchanged.
+pub const AUTO_EXPOSURE_METHODS: [&str; 7] = [
+    "average",
+    "median",
+    "center_weighted",
+    "partial",
+    "matrix",
+    "multi_zone",
+    "highlight_weighted",
+];
+
 /// Auto-exposure compensation, Python-compatible
 /// (`spektrafilm/utils/autoexposure.py`).
 ///
