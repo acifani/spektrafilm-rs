@@ -337,7 +337,6 @@ try {
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
   const film = await filmStatus(page, "Film ready");
   console.log(film);
-  console.log(await page.locator("#message").textContent());
   assert.match(film, /Gold 200.*Portra Endura/);
   const dataRequests = requests
     .map(({ url }) => new URL(url).pathname)
