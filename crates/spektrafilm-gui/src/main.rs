@@ -370,11 +370,16 @@ impl App {
                     self.params.io.input_color_space = "sRGB".to_string();
                     self.params.io.input_cctf_decoding = false;
                 }
-                if photo.color_space == PhotoColorSpace::LinearProPhotoRgb {
+                if matches!(
+                    photo.color_space,
+                    PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb
+                ) {
                     self.params.io.input_color_space = "ProPhoto RGB".to_string();
                     self.params.io.input_cctf_decoding = false;
                 }
-                self.photo_warning = photo.warning;
+                self.photo_warning = photo
+                    .warning
+                    .map(|warning| format!("{warning} Assuming linear ProPhoto RGB."));
                 let img = photo.image;
                 self.status = format!(
                     "Loaded {} × {} ({:.1} MP) in {:.0} ms",

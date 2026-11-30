@@ -185,6 +185,17 @@ fn cmd_process(
     let (photo, format) = load_photo(input, &mut params)?;
     let fallback_uses_srgb =
         format == PhotoFormat::Png && photo.color_space == PhotoColorSpace::LinearSrgb;
+    let fallback_tiff_color = if matches!(
+        photo.color_space,
+        PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb
+    ) {
+        Some((
+            params.io.input_color_space.clone(),
+            params.io.input_cctf_decoding,
+        ))
+    } else {
+        None
+    };
     let image = photo.image;
     eprintln!(
         "Image loaded: {}x{} ({} MP), {} ms",
@@ -208,7 +219,10 @@ fn cmd_process(
             {
                 let mut p = RuntimeParams::default();
                 p.io.scan_film = scan_film;
-                if fallback_uses_srgb {
+                if let Some((color_space, transfer)) = fallback_tiff_color {
+                    p.io.input_color_space = color_space;
+                    p.io.input_cctf_decoding = transfer;
+                } else if fallback_uses_srgb {
                     p.io.input_color_space = "sRGB".to_string();
                 }
                 p
@@ -474,7 +488,7 @@ fn load_photo(input: &Path, params: &mut RuntimeParams) -> Result<(DecodedPhoto,
             params.io.input_color_space = "ProPhoto RGB".to_string();
             params.io.input_cctf_decoding = false;
         }
-        PhotoColorSpace::Unspecified => {}
+        PhotoColorSpace::Unspecified | PhotoColorSpace::AssumedLinearProPhotoRgb => {}
     }
     Ok((photo, format))
 }
@@ -490,14 +504,15 @@ mod photo_loading_tests {
             "spektrafilm-cli-profile-{}.tif",
             std::process::id()
         ));
-        for (profile, warn, expected) in [
+        for (profile, applied, warn, expected) in [
             (
                 Some(moxcms::ColorProfile::new_srgb().encode().unwrap()),
+                true,
                 false,
                 0.21586,
             ),
-            (Some(vec![1, 2, 3]), true, 128.0 / 255.0),
-            (None, false, 128.0 / 255.0),
+            (Some(vec![1, 2, 3]), false, true, 128.0 / 255.0),
+            (None, false, false, 128.0 / 255.0),
         ] {
             let file = std::fs::File::create(&path).unwrap();
             let mut encoder = image::codecs::tiff::TiffEncoder::new(std::io::BufWriter::new(file));
@@ -511,8 +526,11 @@ mod photo_loading_tests {
             params.io.input_color_space = "sRGB".into();
             params.io.input_cctf_decoding = true;
             let (photo, _) = load_photo(&path, &mut params).unwrap();
-            assert_eq!(params.io.input_color_space, "ProPhoto RGB");
-            assert!(!params.io.input_cctf_decoding);
+            assert_eq!(
+                params.io.input_color_space,
+                if applied { "ProPhoto RGB" } else { "sRGB" }
+            );
+            assert_eq!(params.io.input_cctf_decoding, !applied);
             assert_eq!(photo.warning.is_some(), warn);
             assert!((photo.image.data[0] as f64 - expected).abs() < 0.002);
         }

@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 pub use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
-use moxcms::{DataColorSpace, Layout, TransformF32Executor};
+use moxcms::{DataColorSpace, Matrix3d, ToneCurveEvaluator, ToneReprCurve, Vector3d};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 use spektrafilm_math::image::ImageBuf;
-use spektrafilm_math::precision::{Scalar, from_f32, srgb_decode};
+use spektrafilm_math::precision::{Scalar, from_f32, from_f64, srgb_decode};
 use thiserror::Error;
 
 /// The caller's format hint. Raster signatures take precedence for codec
@@ -45,6 +45,8 @@ pub enum PhotoColorSpace {
     /// The decoder leaves the samples as read. The caller chooses how to interpret them.
     Unspecified,
     LinearProPhotoRgb,
+    /// TIFF samples interpreted as linear ProPhoto RGB by default.
+    AssumedLinearProPhotoRgb,
 }
 
 pub struct DecodedPhoto {
@@ -198,48 +200,29 @@ fn decode_with_budget(
     let (width, height) = rgb.dimensions();
     let samples = rgb.into_raw();
     if is_tiff {
-        color_space = PhotoColorSpace::LinearProPhotoRgb;
+        color_space = PhotoColorSpace::AssumedLinearProPhotoRgb;
     }
     let mut data = Vec::new();
     data.try_reserve_exact(samples.len())
         .map_err(PhotoLoadError::AllocateSamples)?;
     data.resize(samples.len(), Scalar::default());
-    data.par_iter_mut()
-        .zip(samples.par_iter().copied())
-        .for_each(|(out, v)| {
-            *out = match color_space {
-                PhotoColorSpace::LinearSrgb => srgb_decode(from_f32(v)),
-                PhotoColorSpace::Unspecified | PhotoColorSpace::LinearProPhotoRgb => from_f32(v),
+    if let Some(transform) = transform {
+        match transform.convert(&samples, &mut data) {
+            Ok(()) => color_space = PhotoColorSpace::LinearProPhotoRgb,
+            Err(error) => {
+                warning = Some(format!("TIFF color profile could not be used ({error})."));
+            }
+        }
+    }
+    if color_space != PhotoColorSpace::LinearProPhotoRgb {
+        data.par_iter_mut().zip(samples).for_each(|(out, value)| {
+            let value = from_f32(value);
+            *out = if color_space == PhotoColorSpace::LinearSrgb {
+                srgb_decode(value)
+            } else {
+                value
             };
         });
-    if let Some((transform, layout)) = transform {
-        let mut converted = [0.0f32; 3072];
-        let mut grayscale = [0.0f32; 1024];
-        for (source, dest) in samples.chunks(3072).zip(data.chunks_mut(3072)) {
-            let source = if layout == Layout::Gray {
-                let gray = &mut grayscale[..source.len() / 3];
-                for (out, pixel) in gray.iter_mut().zip(source.chunks_exact(3)) {
-                    *out = pixel[0];
-                }
-                gray
-            } else {
-                source
-            };
-            if let Err(error) = transform.transform(source, &mut converted[..dest.len()]) {
-                warning = Some(format!(
-                    "TIFF color profile could not be used ({error}); assuming linear ProPhoto RGB"
-                ));
-                break;
-            }
-            dest.iter_mut()
-                .zip(&converted)
-                .for_each(|(out, &v)| *out = from_f32(v));
-        }
-        if warning.is_some() {
-            data.iter_mut()
-                .zip(&samples)
-                .for_each(|(out, &v)| *out = from_f32(v));
-        }
     }
     Ok(DecodedPhoto {
         image: ImageBuf::from_data(width, height, data),
@@ -278,58 +261,149 @@ fn tiff_profile(bytes: &[u8], budget: u64) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+enum Curve {
+    Linear,
+    Encoded(Box<dyn ToneCurveEvaluator + Send + Sync>),
+}
+
+impl Curve {
+    fn new(curve: &ToneReprCurve) -> Result<Self, String> {
+        let linear = match curve {
+            ToneReprCurve::Lut(values) => values.is_empty() || values.as_slice() == [256],
+            ToneReprCurve::Parametric(values) => matches!(
+                values.as_slice(),
+                [1.0]
+                    | [1.0, 1.0, 0.0]
+                    | [1.0, 1.0, 0.0, 0.0]
+                    | [1.0, 1.0, 0.0, 1.0, _]
+                    | [1.0, 1.0, 0.0, 1.0, _, 0.0, 0.0]
+            ),
+        };
+        if linear {
+            return Ok(Self::Linear);
+        }
+        curve
+            .make_linear_evaluator()
+            .map(Self::Encoded)
+            .map_err(|error| error.to_string())
+    }
+
+    fn eval(&self, value: f32) -> Result<f32, &'static str> {
+        if !value.is_finite() {
+            return Err("non-finite TIFF sample");
+        }
+        match self {
+            Self::Linear => Ok(value),
+            Self::Encoded(curve) if (0.0..=1.0).contains(&value) => {
+                let result = curve.evaluate_value(value);
+                if result.is_finite() {
+                    Ok(result)
+                } else {
+                    Err("invalid tone curve result")
+                }
+            }
+            Self::Encoded(_) => Err("nonlinear tone curve input outside [0, 1]"),
+        }
+    }
+}
+
+enum TiffTransform {
+    Rgb {
+        curves: [Curve; 3],
+        matrix: Matrix3d,
+    },
+    Gray(Curve),
+}
+
+impl TiffTransform {
+    fn convert(&self, samples: &[f32], data: &mut [Scalar]) -> Result<(), &'static str> {
+        data.par_chunks_exact_mut(3)
+            .zip(samples.par_chunks_exact(3))
+            .try_for_each(|(out, sample)| {
+                match self {
+                    Self::Rgb { curves, matrix } => {
+                        let linear = Vector3d {
+                            v: [
+                                f64::from(curves[0].eval(sample[0])?),
+                                f64::from(curves[1].eval(sample[1])?),
+                                f64::from(curves[2].eval(sample[2])?),
+                            ],
+                        };
+                        let converted = matrix.mul_vector(linear).v.map(from_f64);
+                        if converted.iter().any(|value| !value.is_finite()) {
+                            return Err("non-finite color transform result");
+                        }
+                        out.copy_from_slice(&converted);
+                    }
+                    Self::Gray(curve) => out.fill(from_f32(curve.eval(sample[0])?)),
+                }
+                Ok(())
+            })
+    }
+}
+
 fn tiff_color_transform(
     profile: Result<Option<Vec<u8>>, String>,
     color_type: image::ColorType,
     original_color_type: image::ExtendedColorType,
-) -> (Option<(Arc<TransformF32Executor>, Layout)>, Option<String>) {
-    let mut warning = None;
-    let transform = match profile {
-        Ok(Some(bytes)) => {
-            let result = (|| {
+) -> (Option<TiffTransform>, Option<String>) {
+    let result = profile.and_then(|profile| {
+        profile
+            .map(|bytes| {
                 let source =
                     moxcms::ColorProfile::new_from_slice(&bytes).map_err(|e| e.to_string())?;
-                let layout = match (source.color_space, color_type.channel_count()) {
-                    (DataColorSpace::Gray, 1 | 2) => Layout::Gray,
+                if source.lut_a_to_b_perceptual.is_some()
+                    || source.lut_a_to_b_colorimetric.is_some()
+                    || source.lut_a_to_b_saturation.is_some()
+                {
+                    return Err("device-to-PCS LUT profiles are unsupported".into());
+                }
+                if source.pcs != DataColorSpace::Xyz {
+                    return Err("unsupported profile connection space".into());
+                }
+                let curve = |value: &Option<ToneReprCurve>| {
+                    Curve::new(value.as_ref().ok_or("missing tone curve")?)
+                };
+                match (source.color_space, color_type.channel_count()) {
+                    (DataColorSpace::Gray, 1 | 2) => {
+                        Ok(TiffTransform::Gray(curve(&source.gray_trc)?))
+                    }
                     (DataColorSpace::Rgb, 3 | 4)
                         if !matches!(
                             original_color_type,
                             image::ExtendedColorType::Cmyk8 | image::ExtendedColorType::Cmyk16
                         ) =>
                     {
-                        Layout::Rgb
+                        let target_bytes = moxcms::ColorProfile::new_pro_photo_rgb()
+                            .encode()
+                            .map_err(|e| e.to_string())?;
+                        let target = moxcms::ColorProfile::new_from_slice(&target_bytes)
+                            .map_err(|e| e.to_string())?;
+                        let source_matrix = source.rgb_to_xyz_matrix();
+                        if source_matrix.determinant().is_none() {
+                            return Err("invalid profile colorants".into());
+                        }
+                        Ok(TiffTransform::Rgb {
+                            curves: [
+                                curve(&source.red_trc)?,
+                                curve(&source.green_trc)?,
+                                curve(&source.blue_trc)?,
+                            ],
+                            matrix: target.rgb_to_xyz_matrix().inverse().mat_mul(source_matrix),
+                        })
                     }
-                    _ => return Err("unsupported TIFF color layout or color profile".into()),
-                };
-                let mut target = moxcms::ColorProfile::new_pro_photo_rgb();
-                let linear = moxcms::curve_from_gamma(1.0);
-                target.red_trc = Some(linear.clone());
-                target.green_trc = Some(linear.clone());
-                target.blue_trc = Some(linear);
-                source
-                    .create_transform_f32(layout, &target, Layout::Rgb, Default::default())
-                    .map(|transform| (transform, layout))
-                    .map_err(|e| e.to_string())
-            })();
-            match result {
-                Ok(transform) => Some(transform),
-                Err(error) => {
-                    warning = Some(format!(
-                        "TIFF color profile could not be used ({error}); assuming linear ProPhoto RGB"
-                    ));
-                    None
+                    _ => Err("unsupported TIFF color layout or color profile".into()),
                 }
-            }
-        }
-        Err(error) => {
-            warning = Some(format!(
-                "TIFF color profile could not be read ({error}); assuming linear ProPhoto RGB"
-            ));
-            None
-        }
-        Ok(None) => None,
-    };
-    (transform, warning)
+            })
+            .transpose()
+    });
+    match result {
+        Ok(transform) => (transform, None),
+        Err(error) => (
+            None,
+            Some(format!("TIFF color profile could not be used ({error}).")),
+        ),
+    }
 }
 
 fn raster_buffers_fit(
@@ -456,7 +530,10 @@ mod tests {
     fn tiff_color_profiles_and_fallback() {
         let absent =
             decode_photo(tiff_with_profile(None, [128, 128, 128]), PhotoFormat::Tiff).unwrap();
-        assert_eq!(absent.color_space, PhotoColorSpace::LinearProPhotoRgb);
+        assert_eq!(
+            absent.color_space,
+            PhotoColorSpace::AssumedLinearProPhotoRgb
+        );
         assert!(absent.warning.is_none());
         assert!((absent.image.data[0] as f64 - 128.0 / 255.0).abs() < 0.00001);
         let invalid = decode_photo(
@@ -509,7 +586,7 @@ mod tests {
         image.write_data(&[128; 3]).unwrap();
 
         let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
-        assert_eq!(photo.color_space, PhotoColorSpace::LinearProPhotoRgb);
+        assert_eq!(photo.color_space, PhotoColorSpace::AssumedLinearProPhotoRgb);
         assert!(photo.warning.unwrap().contains("field type"));
         assert!((photo.image.data[0] as f64 - 128.0 / 255.0).abs() < 0.00001);
     }
@@ -533,6 +610,113 @@ mod tests {
         for value in photo.image.data {
             assert!((value as f64 - (128.0f64 / 255.0).powi(2)).abs() < 0.002);
         }
+    }
+
+    fn prophoto_profile(gammas: [f32; 3]) -> Vec<u8> {
+        let mut profile = moxcms::ColorProfile::new_pro_photo_rgb();
+        profile.red_trc = Some(moxcms::curve_from_gamma(gammas[0]));
+        profile.green_trc = Some(moxcms::curve_from_gamma(gammas[1]));
+        profile.blue_trc = Some(moxcms::curve_from_gamma(gammas[2]));
+        profile.encode().unwrap()
+    }
+
+    fn assert_samples_close(actual: &[Scalar], expected: &[f64], tolerance: f64) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                (actual as f64 - expected).abs() < tolerance,
+                "sample {index}: {actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn linear_float_tiff_profile_preserves_extended_range() {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut encoded).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::RGB32Float>(1, 1)
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::IccProfile, &prophoto_profile([1.0; 3])[..])
+            .unwrap();
+        image.write_data(&[-0.25, 0.5, 1.25]).unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        assert_samples_close(&photo.image.data, &[-0.25, 0.5, 1.25], 0.000001);
+    }
+
+    #[test]
+    fn rgb16_tiff_profile_preserves_neighboring_samples() {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut encoded).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::RGB16>(2, 1)
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::IccProfile, &prophoto_profile([1.0; 3])[..])
+            .unwrap();
+        image
+            .write_data(&[32768, 32768, 32768, 32769, 32769, 32769])
+            .unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        let a = 32768.0 / 65535.0;
+        let b = 32769.0 / 65535.0;
+        assert_samples_close(&photo.image.data, &[a, a, a, b, b, b], 0.000001);
+    }
+
+    #[test]
+    fn gray16_tiff_profile_preserves_neighboring_samples() {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut encoded).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::Gray16>(2, 1)
+            .unwrap();
+        let profile = moxcms::ColorProfile::new_gray_with_gamma(2.0)
+            .encode()
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::IccProfile, &profile[..])
+            .unwrap();
+        image.write_data(&[32768, 32769]).unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        let a = (32768.0f64 / 65535.0).powi(2);
+        let b = (32769.0f64 / 65535.0).powi(2);
+        assert_samples_close(&photo.image.data, &[a, a, a, b, b, b], 0.000001);
+    }
+
+    #[test]
+    fn tiff_profile_applies_each_rgb_channel_curve() {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut encoded).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::RGB16>(1, 1)
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(
+                tiff::tags::Tag::IccProfile,
+                &prophoto_profile([1.0, 2.0, 3.0])[..],
+            )
+            .unwrap();
+        image.write_data(&[32768; 3]).unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        let sample = 32768.0f64 / 65535.0;
+        assert_samples_close(
+            &photo.image.data,
+            &[sample, sample.powi(2), sample.powi(3)],
+            0.000001,
+        );
     }
 
     #[test]
