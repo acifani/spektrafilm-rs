@@ -54,14 +54,16 @@ impl Film {
         })
     }
 
-    /// Change the settings. If anything but the exposure is different, this
-    /// builds a new pipeline. A change of exposure alone gives the same result
-    /// without that cost.
+    /// Change the settings. If anything but the film and print exposure is
+    /// different, this builds a new pipeline. Changing only those gives the
+    /// same result without that cost.
     pub fn update(&mut self, params: &RuntimeParams) -> Result<(), String> {
         let key = settings_key(params)?;
         if key == self.key {
             let ev = params.camera.exposure_compensation_ev;
             self.pipeline.set_exposure_compensation(ev);
+            self.pipeline
+                .set_print_exposure(params.enlarger.print_exposure);
         } else {
             self.pipeline = build(&self.files, params)?;
             self.key = key;
@@ -77,10 +79,12 @@ impl Film {
     }
 }
 
-/// Every setting except the exposure, as text that can be compared.
+/// Every setting except the film and print exposure, as text that can be
+/// compared.
 fn settings_key(params: &RuntimeParams) -> Result<String, String> {
     let mut params = params.clone();
     params.camera.exposure_compensation_ev = 0.0;
+    params.enlarger.print_exposure = 1.0;
     serde_json::to_string(&params).map_err(|error| error.to_string())
 }
 
@@ -217,13 +221,20 @@ mod tests {
         let mut params = RuntimeParams::default();
         let render = |pipeline: &Pipeline| pipeline.process(image.clone(), &CpuBackend).data;
         let mut last = render(&film.pipeline);
-        for (ev, color_space) in [(1.0, "ProPhoto RGB"), (1.0, "sRGB"), (-2.0, "sRGB")] {
+        for (ev, print, color_space) in [
+            (1.0, 1.0, "ProPhoto RGB"),
+            (1.0, 1.0, "sRGB"),
+            (-2.0, 1.0, "sRGB"),
+            (-2.0, 2.0, "sRGB"),
+            (1.0, 0.5, "sRGB"),
+        ] {
             params.camera.exposure_compensation_ev = ev;
+            params.enlarger.print_exposure = print;
             params.io.input_color_space = color_space.into();
             film.update(&params).unwrap();
             let updated = render(&film.pipeline);
             assert!(updated == render(&build(&film.files, &params).unwrap()));
-            assert!(updated != last, "{ev} EV, {color_space}");
+            assert!(updated != last, "{ev} EV, {print}, {color_space}");
             last = updated;
         }
     }
@@ -286,6 +297,9 @@ mod tests {
     /// from the CPU engine, using the same settings and color space rule as the
     /// desktop app, and not from the page's own preparation.
     ///
+    /// The film colors are listed by film exposure in EV and print exposure, for
+    /// example "0 1".
+    ///
     /// To update the file, set `UPDATE_FILM_COLORS=1` and run this test.
     #[test]
     fn browser_test_colors_match_the_cpu_engine() {
@@ -302,10 +316,12 @@ mod tests {
                 serde_json::from_value(colors[name]["input"].clone()).unwrap();
             let photo = patches(name, patch, &input);
             let film = colors[name]["film"].as_object().unwrap().clone();
-            for (ev, expected) in film {
+            for (exposures, expected) in film {
+                let (ev, print) = exposures.split_once(' ').unwrap();
                 let mut params = RuntimeParams::default();
                 params.io.input_color_space = color_space.into();
                 params.camera.exposure_compensation_ev = ev.parse().unwrap();
+                params.enlarger.print_exposure = print.parse().unwrap();
                 let output = build(&files, &params)
                     .unwrap()
                     .process(photo.image.clone(), &CpuBackend);
@@ -316,9 +332,9 @@ mod tests {
                         .zip(actual.iter().flatten())
                         .all(|(expected, actual)| (expected - actual).abs() <= 0.1);
                 if !close {
-                    wrong.push(format!("{name} at {ev} EV: {actual:?}"));
+                    wrong.push(format!("{name} at {exposures}: {actual:?}"));
                 }
-                colors[name]["film"][&ev] = serde_json::json!(actual);
+                colors[name]["film"][&exposures] = serde_json::json!(actual);
             }
         }
         if update {

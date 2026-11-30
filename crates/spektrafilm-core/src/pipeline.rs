@@ -142,6 +142,13 @@ impl Pipeline {
         self
     }
 
+    /// Change `enlarger.print_exposure`. The result is bit-identical to a new
+    /// pipeline that differs only in this setting. Setup does not use it, and
+    /// rendering reads it from `params`.
+    pub fn set_print_exposure(&mut self, exposure: f32) {
+        self.params.enlarger.print_exposure = exposure;
+    }
+
     /// Change `camera.exposure_compensation_ev`. The result is bit-identical
     /// to a new pipeline that differs only in this setting, without the cost
     /// of building one. To change any other setting, build a new pipeline.

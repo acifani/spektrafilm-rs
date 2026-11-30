@@ -48,7 +48,7 @@ WGSL is the default GPU backend and can be selected explicitly with `SPEKTRAFILM
 
 ### Browser editor
 
-The browser editor is at an early stage. It opens PNG and TIFF photos and shows them as Kodak Gold 200 film printed on Kodak Portra Endura paper. You can change the exposure by up to 5 EV in either direction. The preview is at most 2048 pixels on its longest side. The editor cannot save photos or open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
+The browser editor is at an early stage. It opens PNG and TIFF photos and shows them as Kodak Gold 200 film printed on Kodak Portra Endura paper. You can change the film exposure by up to 5 EV in either direction. This changes color and tone, but the print keeps the brightness about the same. To make the picture lighter or darker, change the print exposure. A higher value makes it darker. The preview is at most 2048 pixels on its longest side. The editor cannot save photos or open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
 
 To build the page and serve it at <http://localhost:8080/>, install Node.js 22 or newer, then run:
 
