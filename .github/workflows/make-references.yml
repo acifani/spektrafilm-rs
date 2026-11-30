@@ -1,0 +1,124 @@
+name: Make references (temporary)
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: make-references-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  OPENBLAS_TARGET: haswell
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: refs-f64-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: refs-f64-haswell-
+      - run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - name: Render the recipe
+        run: |
+          lscpu | grep 'Model name'
+          time cargo run --locked -p spektrafilm-refs --features precision-f64 -- render --out ../spektrafilm-references --data-dir data
+      - name: Check provenance and collect files
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          jq -e --arg sha "$HEAD_SHA" '.git_commit == $sha and .git_dirty == false' ../spektrafilm-references/manifest.json
+          mkdir -p "$RUNNER_TEMP/small" "$RUNNER_TEMP/photo"
+          cp ../spektrafilm-references/photo_*.f64 "$RUNNER_TEMP/photo/"
+          find ../spektrafilm-references -type f ! -name 'photo_*' -exec cp {} "$RUNNER_TEMP/small/" ';'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: references-small
+          path: ${{ runner.temp }}/small
+      - uses: actions/upload-artifact@v4
+        with:
+          name: references-photo
+          path: ${{ runner.temp }}/photo
+
+  check:
+    name: check ${{ matrix.os }}
+    needs: render
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: refs-f64-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: refs-f64-haswell-
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - uses: actions/download-artifact@v4
+        with:
+          name: references-small
+          path: target/downloaded-references
+      - name: Render the small cases
+        run: |
+          cases=$(cd target/downloaded-references && for f in *.f64; do printf -- '--case %s ' "${f%.f64}"; done)
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+          cargo run --locked -p spektrafilm-refs --features precision-f64 -- render --out ../platform-references --data-dir data $cases
+          mkdir -p target/platform-references
+          cp ../platform-references/* target/platform-references/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: small-${{ matrix.os }}
+          path: target/platform-references
+      - name: Check the small cases
+        run: cargo run --locked -p spektrafilm-refs --features precision-f64 -- check --reference target/downloaded-references --data-dir data $CASES
+      - if: always() && runner.os == 'Linux'
+        name: Run the slower f64 tests
+        run: cargo test --locked -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
+
+  photo:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: refs-f64-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: refs-f64-haswell-
+      - run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - uses: actions/download-artifact@v4
+        with:
+          name: references-small
+          path: target/downloaded-references
+      - name: Render the photo-sized cases again
+        run: |
+          lscpu | grep 'Model name'
+          cargo run --locked -p spektrafilm-refs --features precision-f64 -- render --out ../spektrafilm-photo --data-dir data --verify target/downloaded-references --case photo_flat --case photo_gradient --case photo_hard_edge --case photo_highlight_patches --case photo_saturated_patches
