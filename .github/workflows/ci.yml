@@ -101,7 +101,7 @@ jobs:
   after-merge:
     name: ${{ matrix.name }}
     needs: test
-    if: needs.test.outputs.code
+    if: github.event_name == 'push' && needs.test.outputs.code
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     strategy:
