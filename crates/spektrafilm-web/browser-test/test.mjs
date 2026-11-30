@@ -101,10 +101,11 @@ function find(image, color) {
 
 // `filmError` says whether the film data error must be on screen too.
 async function expectColors(page, name, colors, filmError = false) {
+  let image;
   let found;
   // The status text can change just before the new frame is on screen.
   for (let attempt = 0; attempt < 20; attempt++) {
-    const image = await screenshot(page, name);
+    image = await screenshot(page, name);
     found = colors.map((color) => find(image, color));
     // Pixels at the patch edges are a mix of two colors.
     if (found.every(({ count }) => count >= PATCH * PATCH * 0.95)) {
@@ -120,10 +121,24 @@ async function expectColors(page, name, colors, filmError = false) {
   for (const { count } of found) {
     assert.ok(count >= PATCH * PATCH * 0.95 && count <= PATCH * PATCH * 1.05, "wrong patch size");
   }
-  const [a, b, c, d] = found;
-  for (const [from, to, dx, dy] of [[a, b, PATCH, 0], [a, c, 0, PATCH], [a, d, PATCH, PATCH]]) {
-    assert.ok(Math.abs(to.x - from.x - dx) <= 1, "wrong patch position");
-    assert.ok(Math.abs(to.y - from.y - dy) <= 1, "wrong patch position");
+  // Text can contain the same gray as a patch, so its pixels are not used to
+  // find that patch. The first color is never in text. From there, check every
+  // pixel of each patch except its 1-pixel edge.
+  const left = found[0].x - PATCH / 2;
+  const top = found[0].y - PATCH / 2;
+  for (const [i, color] of colors.entries()) {
+    const patchLeft = left + (i % 2) * PATCH;
+    const patchTop = top + Math.floor(i / 2) * PATCH;
+    for (let y = patchTop + 1; y < patchTop + PATCH - 1; y++) {
+      for (let x = patchLeft + 1; x < patchLeft + PATCH - 1; x++) {
+        const start = (y * image.width + x) * 4;
+        const actual = [...image.data.subarray(start, start + 3)];
+        assert.ok(
+          color.every((value, c) => Math.abs(actual[c] - value) <= 1),
+          `patch ${i + 1} is ${actual} at (${x}, ${y}), expected ${color}`,
+        );
+      }
+    }
   }
 }
 
