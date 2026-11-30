@@ -500,14 +500,22 @@ try {
   await page.waitForTimeout(1000);
   // An older picture must not appear later.
   await expectFilm(page, "film-png--5-later", COLORS.png, -5, place);
-  const mean = ({ actual }) => actual.flat().reduce((sum, value) => sum + value) / 12;
-  console.log(`Mean color: ${mean(dark)} at -5 EV, ${mean(first)} at 0, ${mean(bright)} at +5`);
-  for (const [a, b] of [[first, bright], [first, dark]]) {
-    const actual = Math.sign(mean(b) - mean(a));
-    const film = COLORS.png.film;
-    const engine = (picture) => film[picture === bright ? 5 : picture === dark ? -5 : 0].flat();
-    const total = (values) => values.reduce((sum, value) => sum + value);
-    assert.equal(actual, Math.sign(total(engine(b)) - total(engine(a))), "wrong direction");
+  // The print corrects for the exposure, so gray hardly changes, but many other
+  // values do. Each value that clearly changes must move in the same direction
+  // as in the CPU engine.
+  for (const [picture, ev] of [[bright, 5], [dark, -5]]) {
+    let moved = 0;
+    for (const [i, color] of COLORS.png.film[ev].entries()) {
+      for (const [c, value] of color.entries()) {
+        const change = value - COLORS.png.film[0][i][c];
+        if (Math.abs(change) < 5) continue;
+        const shown = picture.actual[i][c] - first.actual[i][c];
+        assert.equal(Math.sign(shown), Math.sign(change), `wrong direction at ${ev} EV`);
+        moved++;
+      }
+    }
+    console.log(`${moved} of 12 values clearly change at ${ev} EV, in the right direction`);
+    assert.ok(moved >= 3);
   }
 
   await page.mouse.click(RESET.x, RESET.y);
