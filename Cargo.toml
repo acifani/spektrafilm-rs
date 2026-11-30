@@ -9,6 +9,7 @@ members = [
     "crates/spektrafilm-refs",
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
+    "crates/spektrafilm-web",
 ]
 
 [workspace.package]
@@ -23,7 +24,7 @@ spektrafilm-core = { path = "crates/spektrafilm-core" }
 spektrafilm-gpu = { path = "crates/spektrafilm-gpu", default-features = false }
 spektrafilm-math = { path = "crates/spektrafilm-math" }
 spektrafilm-model = { path = "crates/spektrafilm-model" }
-spektrafilm-photo = { path = "crates/spektrafilm-photo" }
+spektrafilm-photo = { path = "crates/spektrafilm-photo", default-features = false }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,7 +37,7 @@ image = { version = "0.25", default-features = false, features = ["tiff", "png",
 exr = "1.73"
 wgpu = "24"
 clap = { version = "4", features = ["derive"] }
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "glow", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
 egui = "0.31"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

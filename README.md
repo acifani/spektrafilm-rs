@@ -46,6 +46,29 @@ Windows builds use the WGSL/wgpu backend by default. The CPU fallback path avoid
 
 WGSL is the default GPU backend and can be selected explicitly with `SPEKTRAFILM_BACKEND=wgpu`. An experimental native CUDA backend can be built with `--features spektrafilm-gpu/cuda-backend` and selected with `SPEKTRAFILM_BACKEND=cuda`. It uses CUDA 12 driver/NVRTC bindings through dynamic loading, so the NVIDIA driver and NVRTC runtime DLLs must be available. Set `SPEKTRAFILM_CUDA_DEVICE=1` (or another zero-based index) to pick a non-default CUDA device. Both GPU paths have a resident preview implementation: front pass, highlight boost, camera diffusion, camera lens blur, halation, DIR couplers, grain, density curves, enlarger diffusion, print/scan spectral reductions, glare, output gamut compression, scanner lens blur, unsharp, and one readback.
 
+### Browser editor
+
+The browser editor is at an early stage. It opens PNG and TIFF photos and shows them without the film look. It does not open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
+
+To build the page and serve it at <http://localhost:8080/>, install Node.js 22 or newer, then run:
+
+```bash
+rustup target add wasm32-unknown-unknown
+node crates/spektrafilm-web/web.mjs
+```
+
+If the matching version of `wasm-bindgen` is not installed, the script builds it in `target/`. The local server sends the COOP and COEP headers that multithreaded WebAssembly needs. Use `web.mjs build` to build the page in `target/web/site` without serving it.
+
+To run the browser tests, install Google Chrome, then run:
+
+```bash
+node crates/spektrafilm-web/web.mjs build
+node crates/spektrafilm-web/web.mjs build --software-gpu
+cd crates/spektrafilm-web/browser-test && npm ci && npm test
+```
+
+The `--software-gpu` build is only for tests. The normal build refuses a GPU that the browser reports as a software fallback.
+
 ## Usage
 
 ### GUI
@@ -129,6 +152,7 @@ crates/
   spektrafilm-shaders/ WGSL / Metal / CUDA compute shaders
   spektrafilm-cli/     `spektrafilm` (process, list-profiles, gen-lut) + `decode_raw_gui`
   spektrafilm-gui/     egui/eframe preview (wgpu renderer, Metal-backed on macOS)
+  spektrafilm-web/     browser editor (egui/eframe on WebGPU)
 data/
   profiles/            film + paper JSON profiles (spectral sensitivities, density curves, etc.)
   luts/                Hanatos2025 spectral basis + standard observer CMFs (.npy)

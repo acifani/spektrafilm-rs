@@ -132,6 +132,49 @@ jobs:
           cargo test --locked -p spektrafilm-gpu --features gpu-tests --lib -- --show-output
           cargo test --locked -p spektrafilm-core --features gpu-tests --test gpu
 
+  web:
+    name: Web page
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.code
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: web-${{ hashFiles('Cargo.lock') }}
+          restore-keys: web-
+      - if: steps.check.outputs.code
+        name: Build the page
+        run: |
+          rustup target add wasm32-unknown-unknown
+          # web.mjs uses this copy, so it does not have to build the command.
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/$name:$PATH"
+          node crates/spektrafilm-web/web.mjs build
+          node crates/spektrafilm-web/web.mjs build --software-gpu
+      - if: steps.check.outputs.code
+        name: Test the page in Chrome
+        working-directory: crates/spektrafilm-web/browser-test
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+      - if: always() && steps.check.outputs.code
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-page-screenshots
+          path: target/web/screenshots
+          if-no-files-found: ignore
+
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
     name: ${{ matrix.name }}
