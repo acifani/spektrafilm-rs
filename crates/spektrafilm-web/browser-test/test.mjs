@@ -25,8 +25,8 @@ const PATCH = COLORS.patch;
 // first CI run was 0.22.
 const FILM_LIMIT = 0.5;
 // How much the gray patch must change, in 8-bit steps, when print exposure
-// doubles or halves.
-const GRAY_CHANGE = 20;
+// doubles or halves. In the CPU engine, it changes by about 75.
+const GRAY_CHANGE = 50;
 const ERROR_FILL = [110, 24, 24];
 // Four sRGB colors per file, in reading order. The two files share no color, so
 // a preview left over from the other file cannot pass.
@@ -215,10 +215,10 @@ async function expectFilm(page, name, colors, ev, place, print = 1) {
 
 // Both sliders are 300 pixels wide, and each end has room for half of the
 // handle. x is the middle of the film slider, and the left end of the other.
-const SLIDER = { x: 158, y: 51, perEv: 28.5 };
-const RESET = { x: 384, y: 51 };
-const PRINT_SLIDER = { x: 504, y: 51 };
-const PRINT_RESET = { x: 880, y: 51 };
+const SLIDER = { x: 158, y: 50, perEv: 28.5 };
+const RESET = { x: 384, y: 50 };
+const PRINT_SLIDER = { x: 504, y: 50 };
+const PRINT_RESET = { x: 880, y: 50 };
 
 // The print exposure slider is logarithmic, from 0.1 to 5.
 const printX = (value) =>
