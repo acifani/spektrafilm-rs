@@ -32,9 +32,13 @@ const address = (server, host = "127.0.0.1") => `http://${host}:${server.address
 const browser = await chromium.launch({
   channel: "chrome",
   args: [
+    // Together, these options give Chrome a software WebGPU adapter, and
+    // screenshots include what it draws.
     "--enable-unsafe-webgpu",
+    "--ignore-gpu-blocklist",
     "--enable-features=Vulkan",
     "--use-vulkan=swiftshader",
+    "--use-angle=swiftshader",
     "--use-webgpu-adapter=swiftshader",
     // Nothing outside this computer can be reached. insecure.test is this
     // computer at an address that the browser does not treat as secure.
@@ -212,7 +216,7 @@ const pngPhoto = png(2 * PATCH, 2 * PATCH, patches(PNG_COLORS));
 const proPhotoPatches = patches(TIFF_COLORS.map(linearProPhoto));
 const tiffPhoto = tiff(2 * PATCH, 2 * PATCH, proPhotoPatches);
 
-async function expectMessage(server, name, text, { host, prepare, check } = {}) {
+async function expectMessage(server, name, text, { host, prepare, check, allowedError } = {}) {
   const origin = address(server, host);
   const { context, page, requests, errors } = await openContext(prepare);
   await page.goto(origin);
@@ -220,7 +224,7 @@ async function expectMessage(server, name, text, { host, prepare, check } = {}) 
   await page.getByRole("alert").filter({ hasText: text }).waitFor();
   await screenshot(page, name);
   assert.deepEqual(outsideRequests(requests, origin), []);
-  assert.deepEqual(errors, []);
+  assert.deepEqual(errors.filter((error) => !allowedError?.test(error)), []);
   await context.close();
   console.log(`${name}: ok`);
 }
@@ -249,6 +253,8 @@ try {
 
   await expectMessage(software, "no-webgpu", "needs WebGPU", {
     host: "insecure.test",
+    // Chrome reports that it ignores this header at an address like this one.
+    allowedError: /^The Cross-Origin-Opener-Policy header has been ignored/,
     check: async (page) => assert.equal(await page.evaluate(() => "gpu" in navigator), false),
   });
   await expectMessage(software, "no-adapter", "found no GPU", {
