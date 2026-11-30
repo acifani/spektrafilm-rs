@@ -103,6 +103,9 @@ pub struct Pipeline {
     /// Constant preflash raw 3-vector added to the print exposure before the
     /// inner log10. `[0; 3]` unless the enlarger preflash is active.
     preflash_raw: [f64; 3],
+    /// The print filter data has no values for this film and paper, so the
+    /// filter settings were used as they are.
+    missing_print_filters: bool,
     /// Output gamut compressor (built once; identity unless oklch is enabled).
     output_gamut: crate::gamut_compression::OutputGamutCompress,
 }
@@ -192,6 +195,7 @@ impl Pipeline {
             print_exposure_factor: 1.0,
             print_illuminant,
             preflash_raw: [0.0; 3],
+            missing_print_filters: false,
             output_gamut,
         }
     }
@@ -238,6 +242,8 @@ impl Pipeline {
                 neutral_cmy_f64 = Some([c, m, y]);
             }
         }
+        let missing_print_filters =
+            params.settings.neutral_print_filters_from_database && neutral_cmy_f64.is_none();
         let cmy_f64 = neutral_cmy_f64.unwrap_or([
             params.enlarger.c_filter_neutral as f64,
             params.enlarger.m_filter_neutral as f64,
@@ -394,6 +400,7 @@ impl Pipeline {
             print_exposure_factor,
             print_illuminant,
             preflash_raw,
+            missing_print_filters,
             output_gamut,
         })
     }
@@ -430,7 +437,11 @@ impl Pipeline {
         // implement the resident chain return `None` and fall through.
         if self.tc_lut.is_some() || self.mallett_core.is_some() {
             let run = |chain: &FilmChainParams<'_>| backend.try_run_film_chain(chain);
-            if let Some(out) = self.with_film_chain(&image, &color_ref, run).flatten() {
+            let curves = self.print_curves_or_stored();
+            if let Some(out) = self
+                .with_film_chain(&image, &color_ref, curves, run)
+                .flatten()
+            {
                 tracing::info!("pipeline: gpu-resident fast path complete");
                 if backend.resident_chain_applies_post_scan() {
                     return out;
@@ -526,7 +537,9 @@ impl Pipeline {
             self.print_exposure_factor,
         );
         let out =
-            self.with_film_chain(image, &color_ref, |chain| backend.try_run_film_chain(chain))??;
+            self.with_film_chain(image, &color_ref, self.print_curves_or_stored(), |chain| {
+                backend.try_run_film_chain(chain)
+            })??;
         if backend.resident_chain_applies_post_scan() {
             Some(out)
         } else {
@@ -543,12 +556,36 @@ impl Pipeline {
     /// let rendered = pending.read().await?;
     /// ```
     ///
-    /// Fails if this pipeline cannot use the film chain. The error says why.
+    /// `process` replaces or ignores some settings without an error, such as an
+    /// unknown illuminant. Here, each one is an error that names the setting.
+    /// It is also an error if the pipeline has no RGB-to-film data, or if the
+    /// GPU would cut a blur off.
     pub fn film_chain<R>(
         &self,
         image: &ImageBuf,
         run: impl FnOnce(&FilmChainParams<'_>) -> R,
     ) -> Result<R, String> {
+        crate::film_chain_check::check(&self.film, &self.print, &self.params)?;
+        let compressor = &self.params.io.output_gamut_compress.algorithm;
+        if compressor != "off" && !self.output_gamut.is_active() {
+            return Err(format!(
+                "unsupported io.output_gamut_compress.algorithm for {} output: {compressor:?}",
+                self.params.io.output_color_space
+            ));
+        }
+        let print_curves = if self.params.io.scan_film {
+            // A film scan does not use the paper.
+            self.stored_print_curves()
+        } else {
+            if self.missing_print_filters {
+                return Err("there is no print filter data for this film, paper, and \
+                    enlarger.illuminant. To use the filter settings instead, turn off \
+                    settings.neutral_print_filters_from_database"
+                    .into());
+            }
+            self.print_curves()
+                .map_err(|error| format!("the paper's density curves failed: {error}"))?
+        };
         let rescaled = self.rescale_working(image);
         let color_ref = crate::color_reference::ColorReference::compute(
             &self.film,
@@ -557,10 +594,51 @@ impl Pipeline {
             &self.print_illuminant,
             self.print_exposure_factor,
         );
-        self.with_film_chain(rescaled.as_ref().unwrap_or(image), &color_ref, run)
-            .ok_or_else(|| {
-                "the GPU film chain needs a pipeline made by Pipeline::new_with_spectral".into()
-            })
+        let image = rescaled.as_ref().unwrap_or(image);
+        self.with_film_chain(
+            image,
+            &color_ref,
+            print_curves,
+            |chain| -> Result<R, String> {
+                chain.check_blurs()?;
+                Ok(run(chain))
+            },
+        )
+        .ok_or("the GPU film chain needs a pipeline made by Pipeline::new_with_spectral")?
+    }
+
+    /// The paper's density curves, and the gamma to read them with. They come
+    /// from the model at gamma 1 whenever the profile carries a fitted
+    /// `density_curves_model` (identity when the morph is inactive, morphed
+    /// when active — matching the CPU `develop_print_morph` path). Profiles
+    /// without a model use their stored curves.
+    fn print_curves(&self) -> Result<(Vec<[f64; 3]>, f64), String> {
+        let Some(model) = self.print.data.density_curves_model.as_ref() else {
+            return Ok(self.stored_print_curves());
+        };
+        let curves = crate::print_morph::morph_density_curves(
+            &self.print.log_exposure_f64(),
+            model,
+            &self.params.print_render.density_curves_morph,
+            self.print.is_positive(),
+        )?;
+        Ok((curves, 1.0))
+    }
+
+    /// The stored RAW curves, at the configured gamma.
+    fn stored_print_curves(&self) -> (Vec<[f64; 3]>, f64) {
+        (
+            self.print.density_curves_f64(),
+            self.params.print_render.density_curve_gamma as f64,
+        )
+    }
+
+    /// `print_curves`, or the stored curves if the model fails.
+    fn print_curves_or_stored(&self) -> (Vec<[f64; 3]>, f64) {
+        self.print_curves().unwrap_or_else(|e| {
+            tracing::error!(error = %e, "print-curve model eval failed; using stored curves");
+            self.stored_print_curves()
+        })
     }
 
     /// Resize the working image by `io.upscale_factor` (bicubic), mirroring
@@ -600,6 +678,7 @@ impl Pipeline {
         &self,
         image: &ImageBuf,
         color_ref: &crate::color_reference::ColorReference,
+        (print_curves, print_gamma_eff): (Vec<[f64; 3]>, f64),
         run: impl FnOnce(&FilmChainParams<'_>) -> R,
     ) -> Option<R> {
         // Bake the exposure scale (auto-exposure × manual EV compensation)
@@ -697,34 +776,6 @@ impl Pipeline {
             })
             .collect();
         let print_log_exp = self.print.log_exposure_f64();
-        // Print density curves: model-evaluated at gamma 1 whenever the
-        // profile carries a fitted `density_curves_model` (identity when the
-        // morph is inactive, morphed when active — matching the CPU
-        // `develop_print_morph` path); stored RAW curves at the configured
-        // gamma only for model-less profiles. Computed once on CPU here so
-        // the resident print density pass needs no shader change.
-        let morph = &self.params.print_render.density_curves_morph;
-        let (print_curves, print_gamma_eff) = match self.print.data.density_curves_model.as_ref() {
-            Some(model) => match crate::print_morph::morph_density_curves(
-                &print_log_exp,
-                model,
-                morph,
-                self.print.is_positive(),
-            ) {
-                Ok(curves) => (curves, 1.0),
-                Err(e) => {
-                    tracing::error!(error = %e, "print-curve model eval failed; using stored curves");
-                    (
-                        self.print.density_curves_f64(),
-                        self.params.print_render.density_curve_gamma as f64,
-                    )
-                }
-            },
-            None => (
-                self.print.density_curves_f64(),
-                self.params.print_render.density_curve_gamma as f64,
-            ),
-        };
         let print_channel_density: Vec<[f64; 3]> = self
             .print
             .data
@@ -1132,6 +1183,7 @@ impl Pipeline {
             enlarger_diffusion,
             print_exposure_scale,
             output_cctf_encoding: self.params.io.output_cctf_encoding,
+            output_color_space: &self.params.io.output_color_space,
         };
         Some(run(&params))
     }
