@@ -126,6 +126,32 @@ jobs:
           sudo apt-get install -yq gfortran mesa-vulkan-drivers
           cargo test --locked -p spektrafilm-gpu --features gpu-tests --lib -- --show-output
           cargo test --locked -p spektrafilm-core --features gpu-tests --test gpu
+      - if: steps.check.outputs.code
+        name: Temporary comparison with main
+        run: |
+          export CARGO_TARGET_DIR=$PWD/target
+          git fetch --no-tags --depth=1 origin c8faac817082d8aaa8eb04a997565df3c5632c5f
+          git worktree add ../before FETCH_HEAD
+          git -C ../before log -1 --oneline
+          cp crates/spektrafilm-core/tests/gpu_dump.rs ../before/crates/spektrafilm-core/tests/
+          DUMP_DIR=$PWD/../dump-after cargo test --locked -p spektrafilm-core --test gpu_dump -- --ignored
+          cd ../before
+          DUMP_DIR=$PWD/../dump-before cargo test --locked -p spektrafilm-core --test gpu_dump -- --ignored
+          DUMP_DIR=$PWD/../dump-before-again cargo test --locked -p spektrafilm-core --test gpu_dump -- --ignored
+          cd ..
+          python3 - <<'EOF'
+          import array, os, sys
+          bad = False
+          for other in ("dump-before-again", "dump-after"):
+              for name in sorted(os.listdir("dump-before")):
+                  a, b = (array.array("f", open(f"{d}/{name}", "rb").read()) for d in ("dump-before", other))
+                  diff = sum(x != y for x, y in zip(a, b))
+                  worst = max(abs(x - y) for x, y in zip(a, b))
+                  same = a.tobytes() == b.tobytes()
+                  bad |= not same
+                  print(f"{other} {name}: {len(a)} values, {diff} differ, max difference {worst}, range {min(a)}..{max(a)}, bytes equal: {same}")
+          sys.exit(bad)
+          EOF
 
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
