@@ -236,7 +236,8 @@ fn sensitivity_report() {
         match effect_case.mode {
             compare::CompareMode::Pixel => {
                 let report =
-                    compare::compare_pixels(view(twin_rendered), view(effect), 0).expect("compare");
+                    compare::compare_pixels(view(twin_rendered), view(effect), 0, u16::MAX)
+                        .expect("compare");
                 let target_met = report.metrics.max_8bit_step >= min_steps;
                 println!(
                     "{:<36} {:<28} {:<10} max_abs={:.9e} max_8bit_step={} target={} at={}",

@@ -21,14 +21,20 @@ pub struct RenderedCase {
     pub image: ImageBuf,
 }
 
-/// Render one case with the native f64 CPU pipeline.
-pub fn render_case(case: &CaseSpec, data_dir: &Path) -> Result<RenderedCase> {
+/// Build the pipeline for one case. Its `params` are the full runtime params
+/// after calibration, so they can be checked without rendering.
+pub fn build_pipeline(case: &CaseSpec, data_dir: &Path) -> Result<Pipeline> {
     let film = profile::load_profile_by_name(data_dir, case.film)
         .with_context(|| format!("loading film profile {:?} for {}", case.film, case.name))?;
     let print = profile::load_profile_by_name(data_dir, case.print)
         .with_context(|| format!("loading print profile {:?} for {}", case.print, case.name))?;
-    let pipeline = Pipeline::new_with_spectral(film, print, case.params.clone(), data_dir)
-        .map_err(|error| anyhow!("building pipeline for {}: {error}", case.name))?;
+    Pipeline::new_with_spectral(film, print, case.params.clone(), data_dir)
+        .map_err(|error| anyhow!("building pipeline for {}: {error}", case.name))
+}
+
+/// Render one case with the native f64 CPU pipeline.
+pub fn render_case(case: &CaseSpec, data_dir: &Path) -> Result<RenderedCase> {
+    let pipeline = build_pipeline(case, data_dir)?;
 
     let backend = CpuBackend;
     let image = pipeline.process(input_image(case), &backend);

@@ -10,14 +10,16 @@ effects at 128x128, and the same color patterns at photo size (2048x1365).
 
 ## The recipe
 
-Render the full set, small and photo tiers, from a clean checkout:
+Render the full set, small and photo tiers, from a clean checkout. On Linux,
+install `gfortran` and build OpenBLAS for the same CPU type as CI:
 
 ```bash
+export OPENBLAS_TARGET=haswell # Linux only
 cargo run --locked -p spektrafilm-refs --features precision-f64 -- \
   render --out ../spektrafilm-references --data-dir data
 ```
 
-`render` refuses an output directory inside the repository. The manifest records
+The recipe and the checks both use the dev build profile. `render` refuses an output directory inside the repository. The manifest records
 the git commit and dirty flag, rustc, platform (`OS-ARCH`), build profile, thread
 count, the full runtime params and effective seeds for every case, and a blake3
 hash of every file.
@@ -40,7 +42,12 @@ than docs. It fails if:
 - the manifest is not approved, omits a case, or lists an unknown one;
 - a small file is missing or does not match its recorded hash;
 - `references/` holds any other `.f64` file;
+- the recorded settings of any case differ from its current settings;
 - a fresh render of a small case does not match its file.
+
+Pixel cases must match exactly at 8 bits and within 1 level out of 65,535 at 16
+bits, using the rounding of the native 16-bit TIFF export. Random effects use
+statistical limits instead.
 
 It does not need or render the photo-sized files. Without
 `references/manifest.json`, there is no approved set to check. A second test
@@ -81,7 +88,8 @@ cargo run --locked -p spektrafilm-refs --features precision-f64 -- \
 
 The allowance starts at 0 and is raised only after the cause of a
 cross-platform difference is understood. It never relaxes the statistical
-limits for random effects.
+limits for random effects or the 16-bit limit (`--max-16bit-step`, 1 by
+default).
 
 ## Running the checks by hand
 
