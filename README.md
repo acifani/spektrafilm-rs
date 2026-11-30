@@ -48,7 +48,7 @@ WGSL is the default GPU backend and can be selected explicitly with `SPEKTRAFILM
 
 ### Browser editor
 
-The browser editor is at an early stage. It opens PNG and TIFF photos and shows them without the film look. It also loads the data for Kodak Gold 200 film and Kodak Portra Endura paper, but does not use it yet. It does not open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
+The browser editor is at an early stage. It opens PNG and TIFF photos and shows them as Kodak Gold 200 film printed on Kodak Portra Endura paper. You can change the exposure by up to 5 EV in either direction. The preview is at most 2048 pixels on its longest side. The editor cannot save photos or open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
 
 To build the page and serve it at <http://localhost:8080/>, install Node.js 22 or newer, then run:
 
@@ -66,6 +66,8 @@ node crates/spektrafilm-web/web.mjs build
 node crates/spektrafilm-web/web.mjs build --software-gpu
 cd crates/spektrafilm-web/browser-test && npm ci && npm test
 ```
+
+The tests compare the film colors on screen with the CPU engine's colors in `browser-test/film-colors.json`. If a change to the engine is meant to change those colors, update the file with `UPDATE_FILM_COLORS=1 cargo test -p spektrafilm-web`.
 
 The `--software-gpu` build is only for tests. The normal build refuses a GPU that the browser reports as a software fallback.
 
