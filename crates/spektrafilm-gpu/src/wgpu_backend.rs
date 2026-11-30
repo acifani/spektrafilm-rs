@@ -7,6 +7,9 @@ use std::borrow::Cow;
 use spektrafilm_math::image::ImageBuf;
 
 #[cfg(feature = "wgpu-backend")]
+mod preview;
+
+#[cfg(feature = "wgpu-backend")]
 pub use crate::gpu_device::GpuError;
 #[cfg(feature = "wgpu-backend")]
 use crate::gpu_device::{CachedPipeline, GpuDevice, PendingRead};
@@ -16,6 +19,8 @@ pub use crate::gpu_limits::GpuRequirements;
 use crate::gpu_limits::{LARGE_WORKGROUP, Work};
 #[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 use crate::{ComputeBackend, Lut3D, cpu_backend};
+#[cfg(feature = "wgpu-backend")]
+pub use preview::{PendingPreview, PreviewTexture};
 
 /// Borrow a `&[Scalar]` as `&[f32]` for GPU upload.
 /// Zero-copy in f32 mode; allocates a converted Vec in f64 mode.
@@ -259,8 +264,13 @@ impl WgpuBackend {
         self.device.report_lost(reason);
     }
 
-    /// Check that the device can render `chain`.
-    fn check_chain(&self, chain: &crate::FilmChainParams<'_>) -> Result<(), GpuError> {
+    /// Check that the device can render `chain`, to a texture if `preview` is
+    /// true.
+    fn check_chain(
+        &self,
+        chain: &crate::FilmChainParams<'_>,
+        preview: bool,
+    ) -> Result<(), GpuError> {
         if let Some(error) = self.device.lost_error() {
             return Err(error);
         }
@@ -275,6 +285,7 @@ impl WgpuBackend {
             width: image.width,
             height: image.height,
             highlight_boost: chain.highlight_boost.is_some(),
+            preview,
             largest_table: color_table.max(gamut_table) as u64 * 4,
         }
         .check(&self.device.limits())?;
@@ -803,14 +814,14 @@ impl WgpuBackend {
         &self,
         p: &crate::FilmChainParams<'_>,
     ) -> Result<PendingImage, GpuError> {
-        self.check_chain(p)?;
+        self.check_chain(p, false)?;
         Ok(self.submit_film_chain(p))
     }
 
     /// `start_film_chain`, without checking the device first.
     fn submit_film_chain(&self, p: &crate::FilmChainParams<'_>) -> PendingImage {
         let read = self.device.submit_and_read(|| {
-            let (mut encoder, output) = self.encode_film_chain(p);
+            let (mut encoder, output) = self.encode_film_chain(p, true);
             // Zero-copy path: if the output buffer can be mapped, read it
             // directly. Otherwise, copy it into a buffer that can be.
             let target = if self.device.can_map_storage() {
@@ -843,10 +854,12 @@ impl WgpuBackend {
     /// The image is uploaded once, at the start.
     ///
     /// Returns the commands, which are not submitted yet, and the buffer that
-    /// will hold the final image as packed f32 RGB.
+    /// will hold the final image as packed f32 RGB. If `map_output` is true, the
+    /// buffer can be mapped, on devices that allow it.
     fn encode_film_chain(
         &self,
         p: &crate::FilmChainParams<'_>,
+        map_output: bool,
     ) -> (wgpu::CommandEncoder, wgpu::Buffer) {
         // Pull all references into locals so the existing body below
         // doesn't need a rewrite — only the param sources change.
@@ -925,7 +938,7 @@ impl WgpuBackend {
             let mut usage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC;
-            if mappable {
+            if mappable && map_output {
                 usage |= wgpu::BufferUsages::MAP_READ;
             }
             self.device.create_buffer(&wgpu::BufferDescriptor {

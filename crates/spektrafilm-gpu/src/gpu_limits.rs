@@ -67,6 +67,13 @@ needs! {
     max_storage_buffer_binding_size,
     max_buffer_size,
     max_compute_workgroups_per_dimension,
+    max_texture_dimension_2d,
+}
+
+/// Bytes in each row when a buffer is copied to a preview texture. Each pixel
+/// has four bytes, and WebGPU rounds each row up to a multiple of 256 bytes.
+pub(crate) fn preview_row_bytes(width: u32) -> u64 {
+    (u64::from(width) * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT.into())
 }
 
 /// The parts of a render that decide which limits it needs.
@@ -74,6 +81,8 @@ pub(crate) struct Work {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) highlight_boost: bool,
+    /// Whether the result is a preview texture.
+    pub(crate) preview: bool,
     /// Size in bytes of the largest table that is bound, such as the color table.
     pub(crate) largest_table: u64,
 }
@@ -85,6 +94,7 @@ impl Work {
             width,
             height,
             highlight_boost: true,
+            preview: true,
             largest_table: 0,
         }
     }
@@ -101,7 +111,13 @@ impl Work {
 
     fn needs(&self, workgroup_size: u32) -> Needs {
         // Every image buffer has three f32 values per pixel.
-        let largest_buffer = (self.pixels() * 12).max(self.largest_table);
+        let mut largest_buffer = (self.pixels() * 12).max(self.largest_table);
+        let mut texture_side = 0;
+        if self.preview {
+            largest_buffer =
+                largest_buffer.max(preview_row_bytes(self.width) * u64::from(self.height));
+            texture_side = self.width.max(self.height);
+        }
         // Blurs and resizing use two-dimensional workgroups of 16x16.
         let grid = self.width.max(self.height).div_ceil(16);
         Needs {
@@ -120,6 +136,7 @@ impl Work {
                 .invocations()
                 .div_ceil(workgroup_size.into())
                 .max(grid.into()),
+            max_texture_dimension_2d: texture_side.into(),
         }
     }
 

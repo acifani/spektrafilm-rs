@@ -648,10 +648,15 @@ impl Pipeline {
             self.print_exposure_factor,
         );
         let image = rescaled.as_ref().unwrap_or(image);
-        self.with_film_chain(image, &color_ref, print_curves, |chain| {
-            chain.check_blurs()?;
-            Ok(run(chain))
-        })
+        self.with_film_chain(
+            image,
+            &color_ref,
+            print_curves,
+            |chain| -> Result<R, String> {
+                chain.check_blurs()?;
+                Ok(run(chain))
+            },
+        )
         .ok_or("the GPU film chain needs a pipeline made by Pipeline::new_with_spectral")?
     }
 
@@ -1231,6 +1236,7 @@ impl Pipeline {
             enlarger_diffusion,
             print_exposure_scale,
             output_cctf_encoding: self.params.io.output_cctf_encoding,
+            output_color_space: &self.params.io.output_color_space,
         };
         Some(run(&params))
     }

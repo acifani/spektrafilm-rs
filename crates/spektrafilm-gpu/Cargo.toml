@@ -10,7 +10,8 @@ wgpu-backend = ["dep:wgpu"]
 cuda-backend = ["dep:cudarc"]
 precision-f64 = ["spektrafilm-math/precision-f64"]
 # Build the tests that need a GPU adapter. They fail if there is none.
-gpu-tests = ["wgpu-backend"]
+# They also check the memory that wgpu counts.
+gpu-tests = ["wgpu-backend", "wgpu/counters"]
 
 [dependencies]
 spektrafilm-math.workspace = true

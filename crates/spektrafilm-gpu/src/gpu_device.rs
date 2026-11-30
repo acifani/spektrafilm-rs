@@ -51,9 +51,9 @@ impl From<wgpu::Error> for GpuError {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
+pub(crate) type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>> + Send>>;
 #[cfg(target_arch = "wasm32")]
-type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
+pub(crate) type ErrorScope = Pin<Box<dyn Future<Output = Option<wgpu::Error>>>>;
 
 /// The error scopes to open, from outer to inner.
 ///
@@ -142,6 +142,36 @@ pub(crate) struct GpuDevice {
     lost: Arc<Mutex<LostDevice>>,
     /// The size of one-dimensional workgroups on this device.
     pub(crate) workgroup_size: u32,
+    /// Buffers created since the last submission.
+    new_buffers: Mutex<Vec<wgpu::Buffer>>,
+    #[cfg(test)]
+    pub(crate) counts: Counts,
+}
+
+/// What the engine has done on its device. Every buffer, texture, and mapping
+/// goes through `GpuDevice`, so these counts leave nothing out.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Counts {
+    /// Created, but not destroyed yet.
+    pub(crate) live_buffers: std::sync::atomic::AtomicIsize,
+    pub(crate) live_textures: std::sync::atomic::AtomicIsize,
+    /// Buffers created with `MAP_READ`.
+    pub(crate) readable_buffers: std::sync::atomic::AtomicIsize,
+    /// Calls to `map_async`.
+    pub(crate) mappings: std::sync::atomic::AtomicIsize,
+    /// Buffers copied to the CPU.
+    pub(crate) cpu_copies: std::sync::atomic::AtomicIsize,
+}
+
+/// Add to one of the counts, in tests only.
+macro_rules! count {
+    ($gpu:expr, $name:ident, $change:expr) => {
+        #[cfg(test)]
+        $gpu.counts
+            .$name
+            .fetch_add($change, std::sync::atomic::Ordering::SeqCst);
+    };
 }
 
 impl Deref for GpuDevice {
@@ -174,7 +204,49 @@ impl GpuDevice {
             scopes: Mutex::default(),
             lost,
             workgroup_size,
+            new_buffers: Mutex::default(),
+            #[cfg(test)]
+            counts: Counts::default(),
         })
+    }
+
+    /// Create a buffer. The next submission destroys it, unless that
+    /// submission's result is read from it. Dropping a buffer is not enough,
+    /// because a browser keeps its memory until JavaScript collects garbage.
+    pub(crate) fn create_buffer(&self, desc: &wgpu::BufferDescriptor<'_>) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer(desc);
+        lock(&self.new_buffers).push(buffer.clone());
+        count!(self, live_buffers, 1);
+        if desc.usage.contains(wgpu::BufferUsages::MAP_READ) {
+            count!(self, readable_buffers, 1);
+        }
+        buffer
+    }
+
+    fn destroy_buffer(&self, buffer: &wgpu::Buffer) {
+        buffer.destroy();
+        count!(self, live_buffers, -1);
+    }
+
+    /// Destroy every new buffer, except the ones in `keep`. Work that was
+    /// already submitted can still use them, and they are freed when it ends.
+    fn destroy_new_buffers(&self, keep: &[wgpu::Buffer]) {
+        for buffer in std::mem::take(&mut *lock(&self.new_buffers)) {
+            if !keep.contains(&buffer) {
+                self.destroy_buffer(&buffer);
+            }
+        }
+    }
+
+    /// Create a texture. The caller must pass it to `destroy_texture`.
+    pub(crate) fn create_texture(&self, desc: &wgpu::TextureDescriptor<'_>) -> wgpu::Texture {
+        count!(self, live_textures, 1);
+        self.device.create_texture(desc)
+    }
+
+    pub(crate) fn destroy_texture(&self, texture: &wgpu::Texture) {
+        texture.destroy();
+        count!(self, live_textures, -1);
     }
 
     /// Create a buffer that holds `contents`.
@@ -186,7 +258,7 @@ impl GpuDevice {
         &self,
         desc: &wgpu::util::BufferInitDescriptor<'_>,
     ) -> wgpu::Buffer {
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = self.create_buffer(&wgpu::BufferDescriptor {
             label: desc.label,
             size: desc.contents.len() as u64,
             usage: desc.usage | wgpu::BufferUsages::COPY_DST,
@@ -213,7 +285,7 @@ impl GpuDevice {
         desc: &wgpu::BufferDescriptor<'_>,
     ) -> Option<wgpu::Buffer> {
         let (buffer, scopes) = self.with_scopes(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.create_buffer(&wgpu::BufferDescriptor {
                 mapped_at_creation: true,
                 ..desc.clone()
             })
@@ -248,6 +320,33 @@ impl GpuDevice {
         (result, scopes.close())
     }
 
+    /// Run `submit`, which submits work that is not read back. `check` returns
+    /// its errors.
+    pub(crate) fn submit<T>(&self, submit: impl FnOnce() -> T) -> (T, Vec<ErrorScope>) {
+        let _guard = lock(&self.scopes);
+        self.with_scopes(|| {
+            let result = submit();
+            self.destroy_new_buffers(&[]);
+            result
+        })
+    }
+
+    /// Wait for the results of `scopes` without blocking. Return the first
+    /// error, or the loss of the device.
+    pub(crate) async fn check(&self, scopes: Vec<ErrorScope>) -> Result<(), GpuError> {
+        let mut error = None;
+        for scope in scopes {
+            let found = scope.await;
+            error = error.or(found);
+        }
+        if let Some(error) = error {
+            // A pipeline that failed to compile must not be used again.
+            lock(&self.pipelines).clear();
+            return Err(self.explain(error));
+        }
+        self.lost_error().map_or(Ok(()), Err)
+    }
+
     /// Run `submit`, which submits work and returns the buffers to read. Start
     /// to map those buffers, and collect every error on the way.
     pub(crate) fn submit_and_read(
@@ -263,9 +362,11 @@ impl GpuDevice {
         let _guard = lock(&self.scopes);
         let (buffers, scopes) = self.with_scopes(|| {
             let buffers = submit();
+            self.destroy_new_buffers(&buffers);
             lock(&progress.state).remaining = buffers.len();
             for buffer in &buffers {
                 let progress = Arc::clone(&progress);
+                count!(self, mappings, 1);
                 buffer
                     .slice(..)
                     .map_async(wgpu::MapMode::Read, move |result| {
@@ -438,36 +539,18 @@ impl PendingRead {
     /// Return the contents of each buffer, in order. If anything went wrong
     /// since the work began, return the error.
     pub(crate) async fn read(mut self) -> Result<Vec<Vec<f32>>, GpuError> {
-        let mut error = None;
-        for scope in &mut self.scopes {
-            let found = scope.await;
-            error = error.or(found);
-        }
-        if let Some(error) = error {
-            // A pipeline that failed to compile must not be used again.
-            lock(&self.gpu.pipelines).clear();
-            return Err(self.gpu.explain(error));
-        }
-
+        let scopes = std::mem::take(&mut self.scopes);
+        self.gpu.check(scopes).await?;
         std::future::poll_fn(|cx| self.poll_mapped(cx)).await?;
         // Nothing else destroys these buffers, so only a lost device can panic.
-        let data = self.gpu.catch_panic(GpuError::DeviceLost, || {
+        self.gpu.catch_panic(GpuError::DeviceLost, || {
             let read = |buffer: &wgpu::Buffer| -> Vec<f32> {
+                count!(self.gpu, cpu_copies, 1);
                 let view = buffer.slice(..).get_mapped_range();
                 bytemuck::cast_slice(&view).to_vec()
             };
             self.buffers.iter().map(read).collect()
-        })?;
-
-        // The data is already copied, so an error here does not matter. The
-        // scopes keep wgpu from treating it as fatal.
-        let _guard = lock(&self.gpu.scopes);
-        let _ = self.gpu.with_scopes(|| {
-            for buffer in &self.buffers {
-                buffer.unmap();
-            }
-        });
-        Ok(data)
+        })
     }
 
     fn poll_mapped(&self, cx: &mut Context<'_>) -> Poll<Result<(), GpuError>> {
@@ -499,5 +582,19 @@ impl PendingRead {
         } else {
             GpuError::Map
         }
+    }
+}
+
+impl Drop for PendingRead {
+    fn drop(&mut self) {
+        // Nothing can read these buffers now, so an error here does not
+        // matter. The scopes keep wgpu from treating it as fatal.
+        let _guard = lock(&self.gpu.scopes);
+        let _ = self.gpu.with_scopes(|| {
+            for buffer in &self.buffers {
+                buffer.unmap();
+                self.gpu.destroy_buffer(buffer);
+            }
+        });
     }
 }

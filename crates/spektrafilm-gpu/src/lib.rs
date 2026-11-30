@@ -243,6 +243,9 @@ pub struct FilmChainParams<'a> {
     /// Whether the final output should be sRGB-encoded after clamping. Mirrors
     /// `RuntimeParams::io.output_cctf_encoding`.
     pub output_cctf_encoding: bool,
+    /// The color space of the final output, as in
+    /// `RuntimeParams::io.output_color_space`.
+    pub output_color_space: &'a str,
 }
 
 /// FIR Gaussian-blur half-width limit, so a pathological σ can never build a
