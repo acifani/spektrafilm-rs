@@ -623,7 +623,8 @@ try {
     const image = await screenshot(page, "damaged");
     const film = COLORS.png.film["0 1"].concat(COLORS.tiff.film["0 1"]);
     const colors = PNG_COLORS.concat(TIFF_COLORS, film);
-    const photo = colors.some((color) => find(image, color).count > PATCH);
+    // Gray text has some pixels of the same colors, but a patch has far more.
+    const photo = colors.some((color) => find(image, color).count > (PATCH * PATCH) / 10);
     shown = find(image, ERROR_FILL).count > 1000 && !photo;
     if (!shown) await page.waitForTimeout(250);
   }
