@@ -28,7 +28,7 @@ body {
 }
 
 /* Only screen readers use this text. The canvas shows the same text. */
-#status {
+.status {
   position: fixed;
   width: 1px;
   height: 1px;

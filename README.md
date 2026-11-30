@@ -48,7 +48,7 @@ WGSL is the default GPU backend and can be selected explicitly with `SPEKTRAFILM
 
 ### Browser editor
 
-The browser editor is at an early stage. It opens PNG and TIFF photos and shows them without the film look. It does not open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
+The browser editor is at an early stage. It opens PNG and TIFF photos and shows them without the film look. It also loads the data for Kodak Gold 200 film and Kodak Portra Endura paper, but does not use it yet. It does not open RAW files yet, and it ignores the rotation saved in a photo. Photos stay in the browser. It needs WebGPU on a hardware GPU.
 
 To build the page and serve it at <http://localhost:8080/>, install Node.js 22 or newer, then run:
 
