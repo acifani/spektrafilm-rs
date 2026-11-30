@@ -36,7 +36,10 @@ fn keeps_tiff_samples_and_leaves_color_space_unspecified() {
     tiff.write_to(&mut bytes, ImageFormat::Tiff).unwrap();
 
     let decoded = decode_photo(bytes.into_inner(), PhotoFormat::Tiff).unwrap();
-    assert_eq!(decoded.color_space, PhotoColorSpace::Unspecified);
+    assert_eq!(
+        decoded.color_space,
+        PhotoColorSpace::AssumedLinearProPhotoRgb
+    );
     assert_eq!(
         decoded.image.data.as_slice(),
         [0.0, Scalar::from(32768.0_f32 / 65535.0), 1.0]

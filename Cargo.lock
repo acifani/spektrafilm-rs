@@ -3752,6 +3752,7 @@ dependencies = [
  "clap",
  "exr",
  "image",
+ "moxcms",
  "serde_json",
  "spektrafilm-core",
  "spektrafilm-gpu",
@@ -3809,6 +3810,7 @@ dependencies = [
  "egui",
  "foreign-types",
  "image",
+ "moxcms",
  "objc2 0.5.2",
  "raw-window-handle",
  "rayon",
@@ -3856,10 +3858,12 @@ name = "spektrafilm-photo"
 version = "0.1.2"
 dependencies = [
  "image",
+ "moxcms",
  "rawler",
  "rayon",
  "spektrafilm-math",
  "thiserror 2.0.18",
+ "tiff 0.11.3",
 ]
 
 [[package]]
