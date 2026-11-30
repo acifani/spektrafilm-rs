@@ -13,3 +13,6 @@ target/
 /*.tif
 /*.tiff
 /*.jpg
+
+# Photo-sized references are recorded by hash only.
+/references/photo_*.f64

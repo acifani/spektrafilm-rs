@@ -1,0 +1,2 @@
+# Reference images are raw f64 data. Never convert their line endings.
+*.f64 binary

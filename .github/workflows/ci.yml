@@ -47,6 +47,32 @@ jobs:
           cargo fmt --all -- --check
           cargo test --locked --workspace
 
+  references:
+    name: Approved references
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      # The f64 build shares no compiled code with CI result, so it has its own cache.
+      - if: steps.check.outputs.code
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: refs-f64-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: refs-f64-haswell-
+      - if: steps.check.outputs.code
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran
+          cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
+
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
     name: ${{ matrix.name }}
@@ -67,9 +93,11 @@ jobs:
             args: --workspace
           - name: f64
             os: ubuntu-latest
-            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
+            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-photo -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq gfortran
+      - if: (runner.os == 'Windows' || runner.os == 'macOS') && hashFiles('references/manifest.json') != ''
+        run: cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
       - run: cargo test --locked ${{ matrix.args }}

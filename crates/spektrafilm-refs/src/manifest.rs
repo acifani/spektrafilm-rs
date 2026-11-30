@@ -3,7 +3,7 @@
 //! The manifest records what produced the reference files: the commit, the
 //! platform, the build profile, the full runtime params for every case, and the
 //! hash of every file. It also states whether the references are approved.
-//! Generated reference sets are always provisional in this ticket.
+//! Generated reference sets start provisional.
 //!
 //! `GrainParams` and `GlareParams` omit their seed from the runtime params when
 //! it has the default value (grain 0, glare 42). The manifest records the
@@ -16,6 +16,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::compare::CompareMode;
+use crate::provenance;
 
 pub const SCHEMA: &str = "spektrafilm-refs/1";
 
@@ -112,6 +113,21 @@ impl Manifest {
 
     pub fn case(&self, name: &str) -> Option<&ManifestCase> {
         self.cases.iter().find(|case| case.name == name)
+    }
+
+    /// Why `hash` differs from the hash recorded for `case`, or `None` when
+    /// they match. The platforms are named because f64 bytes can differ between
+    /// them.
+    pub fn hash_mismatch(&self, case: &ManifestCase, hash: &str) -> Option<String> {
+        (hash != case.blake3).then(|| {
+            format!(
+                "reference hash mismatch: found {hash}, manifest records {} \
+                 (manifest platform {}, this platform {})",
+                case.blake3,
+                self.platform,
+                provenance::platform()
+            )
+        })
     }
 
     pub fn to_json_pretty(&self) -> Result<String> {
