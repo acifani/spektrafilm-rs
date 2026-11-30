@@ -1,9 +1,11 @@
-//! The small engine cases rendered for reference images.
+//! The engine cases rendered for reference images.
 //!
 //! Every case builds decoded linear sRGB input in memory. No file, decoder, or
 //! RAW reader is involved. Basic color and black-and-white cases stay at 16x16.
 //! Spatial effects use 128x128 input at a 4.5 mm film format (Minox), so one
-//! pixel is about 35 um and the um-scale kernels span several pixels.
+//! pixel is about 35 um and the um-scale kernels span several pixels. The photo
+//! tier repeats the color patterns at 2048x1365, so the approved set also covers
+//! effects at export scale.
 //!
 //! Each effect case is paired with a sensitivity twin that keeps the same input,
 //! size, film, print, and film format. Most twins turn every effect off; the
@@ -28,6 +30,15 @@ pub const HEIGHT: u32 = 16;
 /// Spatial-effect cases use a larger input so um-scale kernels are visible.
 pub const LARGE_WIDTH: u32 = 128;
 pub const LARGE_HEIGHT: u32 = 128;
+
+/// Photo-sized cases repeat the color patterns over a full frame.
+///
+/// A photo-sized f64 render is too slow to repeat for every change, so the
+/// approved-reference check hashes these files and renders only the small
+/// cases. The photo tier still proves that the same patterns hold at export
+/// scale when the set is generated.
+pub const PHOTO_WIDTH: u32 = 2048;
+pub const PHOTO_HEIGHT: u32 = 1365;
 
 /// Minox film format. At 128x128, one pixel is about 35 um.
 pub const MINOX_FORMAT_MM: f32 = 4.5;
@@ -136,6 +147,14 @@ impl CaseSpec {
         } else {
             self.params.print_render.glare.seed
         }
+    }
+
+    /// True when the case is no larger than the spatial-effect input.
+    ///
+    /// The approved-reference check renders small cases on every change and
+    /// verifies the photo-sized files by hash only.
+    pub fn is_small(&self) -> bool {
+        self.width <= LARGE_WIDTH && self.height <= LARGE_HEIGHT
     }
 }
 
@@ -398,6 +417,49 @@ pub fn all_cases() -> Vec<CaseSpec> {
             GRAIN_GLARE_MEAN_LIMIT,
             GRAIN_GLARE_STD_LIMIT,
         ),
+        // Photo tier: the same repeatable color patterns at export scale. These
+        // stay in the approved set so a generation covers the full frame, but
+        // the per-change check verifies them by hash instead of rendering them.
+        make_photo_case(
+            "photo_flat",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::Flat(0.18),
+            CompareMode::Pixel,
+            |_| {},
+        ),
+        make_photo_case(
+            "photo_gradient",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::Gradient,
+            CompareMode::Pixel,
+            |_| {},
+        ),
+        make_photo_case(
+            "photo_hard_edge",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HardEdge,
+            CompareMode::Pixel,
+            |_| {},
+        ),
+        make_photo_case(
+            "photo_highlight_patches",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::HighlightPatches,
+            CompareMode::Pixel,
+            |_| {},
+        ),
+        make_photo_case(
+            "photo_saturated_patches",
+            GOLD_200,
+            PORTRA_ENDURA,
+            Pattern::SaturatedPatches,
+            CompareMode::Pixel,
+            |_| {},
+        ),
     ]
 }
 
@@ -535,6 +597,26 @@ fn make_large_case(
     )
 }
 
+fn make_photo_case(
+    name: &'static str,
+    film: &'static str,
+    print: &'static str,
+    pattern: Pattern,
+    mode: CompareMode,
+    configure: fn(&mut RuntimeParams),
+) -> CaseSpec {
+    make_case_sized(
+        name,
+        PHOTO_WIDTH,
+        PHOTO_HEIGHT,
+        film,
+        print,
+        pattern,
+        mode,
+        configure,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_case_sized(
     name: &'static str,
@@ -635,7 +717,7 @@ mod tests {
     #[test]
     fn cases_have_unique_names_and_expected_coverage() {
         let cases = all_cases();
-        assert_eq!(cases.len(), 24);
+        assert_eq!(cases.len(), 29);
         let mut names: Vec<&str> = cases.iter().map(|case| case.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -659,6 +741,13 @@ mod tests {
                 .count(),
             3
         );
+        assert!(find_case("flat_018").expect("small case").is_small());
+        assert!(
+            find_case("hard_edge_128_4p5")
+                .expect("large case")
+                .is_small()
+        );
+        assert!(!find_case("photo_flat").expect("photo case").is_small());
     }
 
     #[test]
