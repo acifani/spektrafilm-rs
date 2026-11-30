@@ -55,32 +55,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - id: refs
-        # Run when an approved set is committed, or when the code that checks
-        # it changed, so the f64-gated build is exercised before a merge.
+      - id: check
         run: |
-          if [ -f references/manifest.json ]; then
-            echo "present=yes" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet HEAD^1 HEAD -- crates/spektrafilm-refs .github/workflows/ci.yml; then
-            echo "present=no" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=yes" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.refs.outputs.present == 'yes'
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      # The f64 build shares no compiled code with CI result, so it has its own cache.
+      - if: steps.check.outputs.code
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             target
-          key: test-haswell-${{ hashFiles('Cargo.lock') }}
-          restore-keys: test-haswell-
-      - if: steps.refs.outputs.present == 'yes'
+          key: refs-f64-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: refs-f64-haswell-
+      - if: steps.check.outputs.code
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq gfortran
           cargo test --locked -p spektrafilm-refs --features precision-f64 --test approved_references
-      - if: steps.refs.outputs.present != 'yes'
-        run: echo "no approved references yet"
 
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:
@@ -102,7 +93,7 @@ jobs:
             args: --workspace
           - name: f64
             os: ubuntu-latest
-            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
+            args: -p spektrafilm-math -p spektrafilm-model -p spektrafilm-gpu -p spektrafilm-core -p spektrafilm-photo -p spektrafilm-refs --features precision-f64 -- --include-ignored --skip seed_limits_report
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
