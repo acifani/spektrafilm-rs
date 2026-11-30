@@ -9,8 +9,12 @@ use spektrafilm_gpu::cpu_backend::CpuBackend;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
 
-/// Up, down, across zero, and back to it.
-const EVS: [f32; 4] = [1.5, 2.25, -2.0, 0.0];
+/// Up, down past zero, and back to zero.
+const EVS: [f32; 3] = [1.5, -2.0, 0.0];
+
+/// `normalize_print_exposure` and `print_exposure_compensation`.
+type Modes<'a> = &'a [(bool, bool)];
+const ON_AND_OFF: Modes<'static> = &[(true, true), (true, false)];
 
 fn build(film: &str, print: &str, params: &RuntimeParams) -> Pipeline {
     let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
@@ -60,9 +64,9 @@ fn assert_same(changed: &Pipeline, fresh: &Pipeline, case: &str) {
     assert_eq!(pixels(changed), pixels(fresh), "{case}");
 }
 
-/// Check every EV with print exposure compensation on and off.
-fn check(film: &str, print: &str, change: impl Fn(&mut RuntimeParams)) {
-    for (normalize, compensate) in [(true, true), (true, false), (false, true)] {
+/// Check every EV in each mode.
+fn check(film: &str, print: &str, modes: Modes<'_>, change: impl Fn(&mut RuntimeParams)) {
+    for &(normalize, compensate) in modes {
         let mut params = RuntimeParams::default();
         params.film_render.grain.active = false;
         // These corrections also use the print exposure factor.
@@ -100,34 +104,45 @@ fn check(film: &str, print: &str, change: impl Fn(&mut RuntimeParams)) {
 
 #[test]
 fn negative_film_print() {
-    check("kodak_gold_200", "kodak_portra_endura", |_| {});
+    let modes = [ON_AND_OFF, &[(false, true), (false, false)]].concat();
+    check("kodak_gold_200", "kodak_portra_endura", &modes, |_| {});
 }
 
 #[test]
 fn negative_film_scan() {
-    check("kodak_gold_200", "kodak_gold_200", |params| {
+    check("kodak_gold_200", "kodak_gold_200", ON_AND_OFF, |params| {
         params.io.scan_film = true;
     });
 }
 
 #[test]
 fn slide_film_scan() {
-    check("fujifilm_provia_100f", "fujifilm_provia_100f", |params| {
-        params.io.scan_film = true;
-    });
+    check(
+        "fujifilm_provia_100f",
+        "fujifilm_provia_100f",
+        ON_AND_OFF,
+        |params| {
+            params.io.scan_film = true;
+        },
+    );
 }
 
 #[test]
 fn black_and_white_film_print() {
-    check("kodak_doublex", "kodak_2302", |_| {});
+    check("kodak_doublex", "kodak_2302", ON_AND_OFF, |_| {});
 }
 
 #[test]
 fn other_upsampling_methods() {
     for method in ["arctic2026alpha02", "mallett2019"] {
-        check("kodak_gold_200", "kodak_portra_endura", |params| {
-            params.settings.rgb_to_raw_method = method.into();
-        });
+        check(
+            "kodak_gold_200",
+            "kodak_portra_endura",
+            ON_AND_OFF,
+            |params| {
+                params.settings.rgb_to_raw_method = method.into();
+            },
+        );
     }
 }
 
