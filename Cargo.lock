@@ -3912,6 +3912,7 @@ dependencies = [
  "image",
  "js-sys",
  "moxcms",
+ "spektrafilm-core",
  "spektrafilm-math",
  "spektrafilm-photo",
  "wasm-bindgen",

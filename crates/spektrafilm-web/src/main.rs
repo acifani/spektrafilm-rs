@@ -3,6 +3,8 @@
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod film;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod photo;
 #[cfg(target_arch = "wasm32")]
 mod start;

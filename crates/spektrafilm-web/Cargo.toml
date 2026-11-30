@@ -10,6 +10,7 @@ software-gpu = []
 
 [dependencies]
 moxcms = "=0.8.1"
+spektrafilm-core.workspace = true
 spektrafilm-math.workspace = true
 spektrafilm-photo.workspace = true
 
