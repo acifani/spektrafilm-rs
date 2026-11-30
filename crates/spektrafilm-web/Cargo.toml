@@ -1,0 +1,37 @@
+[package]
+name = "spektrafilm-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# For browser tests only: also run on a software GPU. Normal builds refuse one.
+software-gpu = []
+
+[dependencies]
+moxcms = "=0.8.1"
+spektrafilm-math.workspace = true
+spektrafilm-photo.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# No `glow`: the film engine will share the WebGPU device that eframe creates.
+eframe.workspace = true
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Document",
+    "Element",
+    "Event",
+    "File",
+    "FileList",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Performance",
+    "Window",
+] }
+
+[dev-dependencies]
+image.workspace = true

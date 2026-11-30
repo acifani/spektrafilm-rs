@@ -1,14 +1,12 @@
 use std::fs::File;
 use std::io::{Cursor, ErrorKind, Read};
-use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+
+#[cfg(feature = "raw")]
+mod raw;
 
 pub use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use moxcms::{DataColorSpace, Matrix3d, ToneCurveEvaluator, ToneReprCurve, Vector3d};
-use rawler::decoders::RawDecodeParams;
-use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
-use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{Scalar, from_f32, from_f64, srgb_decode};
@@ -73,14 +71,21 @@ pub enum PhotoLoadError {
     RasterTooLarge { budget_bytes: u64 },
     #[error("could not decode raster photo: {0}")]
     DecodeRaster(#[source] ImageError),
+    #[cfg(not(feature = "raw"))]
+    #[error("RAW photos are not supported yet in this version")]
+    RawNotSupported,
+    #[cfg(feature = "raw")]
     #[error("could not decode RAW file: {0}")]
     DecodeRaw(#[source] rawler::RawlerError),
     #[error("could not allocate decoded photo samples: {0}")]
     AllocateSamples(#[source] std::collections::TryReserveError),
+    #[cfg(feature = "raw")]
     #[error("RAW file dimensions exceed the supported range")]
     RawDimensionsTooLarge,
+    #[cfg(feature = "raw")]
     #[error("could not develop RAW file: {0}")]
     DevelopRaw(#[source] rawler::RawlerError),
+    #[cfg(feature = "raw")]
     #[error("could not develop RAW file: unsupported or damaged sensor data")]
     InvalidRawDevelopment,
 }
@@ -107,7 +112,12 @@ fn decode_file_with_budget(
     decode_with_budget(bytes, format, budget_bytes)
 }
 
-const PHOTO_MEMORY_BUDGET: u64 = 16 * 1024 * 1024 * 1024;
+// 32-bit targets, such as WebAssembly, have an address space of at most 4 GiB.
+const PHOTO_MEMORY_BUDGET: u64 = if cfg!(target_pointer_width = "32") {
+    2 * 1024 * 1024 * 1024
+} else {
+    16 * 1024 * 1024 * 1024
+};
 
 fn read_photo_bytes(
     mut reader: impl Read,
@@ -143,7 +153,10 @@ fn decode_with_budget(
         .checked_sub(bytes.capacity() as u64)
         .ok_or(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes })?;
     let (codec, mut color_space) = match format {
-        PhotoFormat::Raw => return decode_raw(bytes),
+        #[cfg(feature = "raw")]
+        PhotoFormat::Raw => return raw::decode_raw(bytes),
+        #[cfg(not(feature = "raw"))]
+        PhotoFormat::Raw => return Err(PhotoLoadError::RawNotSupported),
         PhotoFormat::Png => (Some(ImageFormat::Png), PhotoColorSpace::LinearSrgb),
         PhotoFormat::Tiff => (Some(ImageFormat::Tiff), PhotoColorSpace::Unspecified),
         PhotoFormat::OtherRaster(codec) => (codec, PhotoColorSpace::Unspecified),
@@ -440,73 +453,6 @@ fn raster_buffers_fit(
             rgb_bytes.checked_add(decoded_bytes.max(scalar_bytes))
         })
         .is_some_and(|peak_bytes| peak_bytes <= budget_bytes)
-}
-
-fn decode_raw(bytes: Vec<u8>) -> Result<DecodedPhoto, PhotoLoadError> {
-    let source = RawSource::new_from_shared_vec(Arc::new(bytes));
-    let params = RawDecodeParams::default();
-    let raw = rawler::decode(&source, &params).map_err(PhotoLoadError::DecodeRaw)?;
-    let orientation = Orientation::from_exif(raw.orientation.to_u16() as u8)
-        .filter(|orientation| *orientation != Orientation::NoTransforms)
-        .or_else(|| raw_exif_orientation(&source, &params))
-        .unwrap_or(Orientation::NoTransforms);
-    let mut developer = RawDevelop::default();
-    developer
-        .steps
-        .retain(|step| !matches!(step, ProcessingStep::SRgb));
-    let pixels = catch_unwind(AssertUnwindSafe(|| developer.develop_intermediate(&raw)))
-        .map_err(|_| PhotoLoadError::InvalidRawDevelopment)?
-        .map_err(PhotoLoadError::DevelopRaw)?;
-    Ok(DecodedPhoto {
-        image: developed_image(pixels)?,
-        color_space: PhotoColorSpace::LinearSrgb,
-        orientation,
-        warning: None,
-    })
-}
-
-fn raw_exif_orientation(source: &RawSource, params: &RawDecodeParams) -> Option<Orientation> {
-    // Metadata is optional. Keep a decoder panic in this separate lookup from
-    // making a file with successfully decoded pixels unloadable.
-    let value = catch_unwind(AssertUnwindSafe(|| {
-        rawler::get_decoder(source)
-            .ok()?
-            .raw_metadata(source, params)
-            .ok()?
-            .exif
-            .orientation
-    }))
-    .ok()??;
-    Orientation::from_exif(u8::try_from(value).ok()?)
-}
-
-fn developed_image(pixels: Intermediate) -> Result<ImageBuf, PhotoLoadError> {
-    let dimensions = pixels.dim();
-    let (width, height) = (dimensions.w, dimensions.h);
-    let width_u32 = u32::try_from(width).map_err(|_| PhotoLoadError::RawDimensionsTooLarge)?;
-    let height_u32 = u32::try_from(height).map_err(|_| PhotoLoadError::RawDimensionsTooLarge)?;
-    let count = width
-        .checked_mul(height)
-        .and_then(|n| n.checked_mul(3))
-        .ok_or(PhotoLoadError::RawDimensionsTooLarge)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(count)
-        .map_err(PhotoLoadError::AllocateSamples)?;
-    data.resize(count, Scalar::default());
-    let output = data.par_chunks_exact_mut(3);
-    let linear_sample = |v: f32| from_f32(v.max(0.0));
-    match pixels {
-        Intermediate::Monochrome(p) => output
-            .zip(p.data.par_iter())
-            .for_each(|(out, &v)| out.fill(linear_sample(v))),
-        Intermediate::ThreeColor(p) => output
-            .zip(p.data.par_iter())
-            .for_each(|(out, &px)| out.copy_from_slice(&px.map(linear_sample))),
-        Intermediate::FourColor(p) => output.zip(p.data.par_iter()).for_each(|(out, px)| {
-            out.copy_from_slice(&[px[0], px[1], px[2]].map(linear_sample));
-        }),
-    }
-    Ok(ImageBuf::from_data(width_u32, height_u32, data))
 }
 
 #[cfg(test)]
