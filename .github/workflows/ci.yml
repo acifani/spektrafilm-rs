@@ -101,6 +101,36 @@ jobs:
           curl -sSfL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
           export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$RUNNER_TEMP/$name/wasm-bindgen-test-runner"
           cargo test --locked --release --target wasm32-unknown-unknown -p spektrafilm-refs --features precision-f64 --test wasm -- --nocapture
+      - if: steps.check.outputs.code
+        name: Build the f32 engine for WebGPU
+        run: cargo build --locked --release --target wasm32-unknown-unknown -p spektrafilm-core -p spektrafilm-gpu --features spektrafilm-gpu/wgpu-backend
+
+  gpu:
+    name: GPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.code
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: gpu-haswell-${{ hashFiles('Cargo.lock') }}
+          restore-keys: gpu-haswell-
+      # Mesa's software GPU, lavapipe, runs these tests.
+      - if: steps.check.outputs.code
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran mesa-vulkan-drivers
+          cargo test --locked -p spektrafilm-gpu --features gpu-tests --lib -- --show-output
+          cargo test --locked -p spektrafilm-core --features gpu-tests --test gpu
 
   web:
     name: Web page

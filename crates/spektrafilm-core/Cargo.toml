@@ -10,6 +10,12 @@ precision-f64 = [
     "spektrafilm-gpu/precision-f64",
     "spektrafilm-model/precision-f64",
 ]
+# Build the tests that need a GPU adapter. They fail if there is none.
+gpu-tests = []
+
+[[test]]
+name = "gpu"
+required-features = ["gpu-tests"]
 
 [dependencies]
 spektrafilm-math.workspace = true
@@ -24,4 +30,5 @@ libm.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+pollster = "0.4"
 spektrafilm-gpu = { workspace = true, features = ["wgpu-backend"] }

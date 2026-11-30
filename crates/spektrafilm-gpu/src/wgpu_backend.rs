@@ -7,6 +7,10 @@ use std::borrow::Cow;
 use spektrafilm_math::image::ImageBuf;
 
 #[cfg(feature = "wgpu-backend")]
+pub use crate::gpu_device::GpuError;
+#[cfg(feature = "wgpu-backend")]
+use crate::gpu_device::{CachedPipeline, GpuDevice, PendingRead};
+#[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 use crate::{ComputeBackend, Lut3D, cpu_backend};
 
 /// Borrow a `&[Scalar]` as `&[f32]` for GPU upload.
@@ -90,34 +94,59 @@ fn f32_to_scalars(v: Vec<f32>) -> Vec<spektrafilm_math::precision::Scalar> {
     v.into_iter().map(|x| x as f64).collect()
 }
 
+/// The f32 GPU engine.
+///
+/// [`WgpuBackend::request`] starts it, and [`WgpuBackend::start_film_chain`]
+/// renders with it. Neither one blocks, so both also work in a browser. The
+/// blocking API, which includes `ComputeBackend`, is left out of WebAssembly
+/// builds.
 #[cfg(feature = "wgpu-backend")]
 pub struct WgpuBackend {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    /// Cache compiled compute pipelines keyed by shader source pointer.
-    /// `&'static str` is fine because all our shader sources come from `include_str!`.
-    pipeline_cache: std::sync::Mutex<std::collections::HashMap<usize, CachedPipeline>>,
+    device: std::sync::Arc<GpuDevice>,
+}
+
+/// A rendered image that the GPU may still be working on.
+#[cfg(feature = "wgpu-backend")]
+pub struct PendingImage {
+    width: u32,
+    height: u32,
+    read: PendingRead,
 }
 
 #[cfg(feature = "wgpu-backend")]
-struct CachedPipeline {
-    bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
+impl PendingImage {
+    /// Wait for the GPU without blocking, then return the image. If any part of
+    /// the work failed or the device was lost, this returns an error.
+    ///
+    /// In a browser, this needs nothing else to finish. On native, something
+    /// must call [`WgpuBackend::poll`] until it does.
+    pub async fn read(self) -> Result<ImageBuf, GpuError> {
+        let data = self.read.read().await?.remove(0);
+        Ok(ImageBuf::from_data(
+            self.width,
+            self.height,
+            f32_to_scalars(data),
+        ))
+    }
 }
 
 #[cfg(feature = "wgpu-backend")]
 impl WgpuBackend {
-    pub fn new() -> Option<Self> {
+    /// Choose an adapter and create a device on it, without blocking.
+    pub async fn request() -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
             ..Default::default()
         });
 
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            })
+            .await
+            .ok_or(GpuError::NoAdapter)?;
 
         // The default `Limits` cap storage buffer bindings at 128 MB,
         // which a 6-channel ≥ 14 MP image exceeds (image_bytes =
@@ -151,16 +180,18 @@ impl WgpuBackend {
         } else {
             wgpu::Features::empty()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("spektrafilm"),
-                required_features: opt_feats,
-                required_limits: limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
-        .ok()?;
+        let (device, queue) = adapter
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("spektrafilm"),
+                    required_features: opt_feats,
+                    required_limits: limits,
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            )
+            .await
+            .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
 
         tracing::info!(
             adapter = adapter_info.name,
@@ -168,65 +199,40 @@ impl WgpuBackend {
             "wgpu backend initialized"
         );
 
-        Some(Self {
-            device,
-            queue,
-            pipeline_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
-        })
+        Ok(Self::from_device(device, queue))
     }
 
-    /// Get or compile + cache a pipeline keyed by shader source pointer.
-    /// All shader sources come from `include_str!` so the pointer is stable.
-    fn get_or_compile_pipeline<F>(
-        &self,
-        shader_source: &'static str,
-        layout_entries_fn: F,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<usize, CachedPipeline>>
-    where
-        F: FnOnce() -> Vec<wgpu::BindGroupLayoutEntry>,
-    {
-        let key = shader_source.as_ptr() as usize;
-        let mut cache = self.pipeline_cache.lock().unwrap();
-        if !cache.contains_key(&key) {
-            let shader = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("compute_shader"),
-                    source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
-                });
-            let entries = layout_entries_fn();
-            let bind_group_layout =
-                self.device
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("compute_layout"),
-                        entries: &entries,
-                    });
-            let pipeline_layout =
-                self.device
-                    .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("compute_pipeline_layout"),
-                        bind_group_layouts: &[&bind_group_layout],
-                        push_constant_ranges: &[],
-                    });
-            let pipeline = self
-                .device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("compute_pipeline"),
-                    layout: Some(&pipeline_layout),
-                    module: &shader,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
-            cache.insert(
-                key,
-                CachedPipeline {
-                    bind_group_layout,
-                    pipeline,
-                },
-            );
+    fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            device: GpuDevice::new(device, queue),
         }
-        cache
+    }
+}
+
+/// The blocking API, which WebAssembly builds leave out.
+#[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
+impl WgpuBackend {
+    /// Like [`WgpuBackend::request`], but blocks. Returns `None` if there is no
+    /// usable GPU.
+    pub fn new() -> Option<Self> {
+        pollster::block_on(Self::request())
+            .inspect_err(|error| tracing::debug!(%error, "wgpu backend unavailable"))
+            .ok()
+    }
+
+    /// Run the callbacks of finished GPU work, without waiting for more work to
+    /// finish. Call this while something awaits [`PendingImage::read`].
+    /// Browsers do this on their own.
+    pub fn poll(&self) -> Result<(), GpuError> {
+        self.device.poll(wgpu::Maintain::Poll)
+    }
+
+    /// Block until `read` finishes. A GPU error is fatal here, because the
+    /// blocking API has no way to return one.
+    fn wait<T>(&self, read: impl Future<Output = Result<T, GpuError>>) -> T {
+        self.device
+            .block_on(read, GpuDevice::WAIT_LIMIT)
+            .unwrap_or_else(|error| panic!("GPU work failed: {error}"))
     }
 
     /// Generic GPU compute dispatch helper.
@@ -240,107 +246,72 @@ impl WgpuBackend {
         n_pixels: u32,
         output_idx: usize,
     ) -> Vec<f32> {
-        let t_start = std::time::Instant::now();
-        let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
-            .iter()
-            .enumerate()
-            .map(|(i, b)| wgpu::BindGroupLayoutEntry {
-                binding: i as u32,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: b.binding_type,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            })
-            .collect();
-        let entries_for_compile = layout_entries.clone();
-        let cache = self.get_or_compile_pipeline(shader_source, || entries_for_compile);
-        let key = shader_source.as_ptr() as usize;
-        let cached = cache.get(&key).expect("pipeline just inserted");
-        let pipeline = &cached.pipeline;
-        let bind_group_layout = &cached.bind_group_layout;
-        let t_compile = t_start.elapsed();
+        let read = self.device.submit_and_read(|| {
+            let binding_types: Vec<_> = bindings.iter().map(|b| b.binding_type).collect();
+            let pipeline = self.cached_pipeline(shader_source, &binding_types);
 
-        // Create GPU buffers
-        let gpu_buffers: Vec<wgpu::Buffer> = bindings
-            .iter()
-            .map(|b| {
-                use wgpu::util::DeviceExt;
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("buffer"),
-                        contents: &b.data,
-                        usage: b.usage,
-                    })
-            })
-            .collect();
+            // Create GPU buffers
+            let gpu_buffers: Vec<wgpu::Buffer> = bindings
+                .iter()
+                .map(|b| {
+                    self.device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("buffer"),
+                            contents: &b.data,
+                            usage: b.usage,
+                        })
+                })
+                .collect();
 
-        let bind_entries: Vec<wgpu::BindGroupEntry> = gpu_buffers
-            .iter()
-            .enumerate()
-            .map(|(i, buf)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: buf.as_entire_binding(),
-            })
-            .collect();
+            let bind_entries: Vec<wgpu::BindGroupEntry> = gpu_buffers
+                .iter()
+                .enumerate()
+                .map(|(i, buf)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: buf.as_entire_binding(),
+                })
+                .collect();
 
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("compute_bind_group"),
-            layout: &bind_group_layout,
-            entries: &bind_entries,
-        });
-
-        // Readback buffer
-        let output_size = bindings[output_idx].data.len() as u64;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: output_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Dispatch
-        let workgroup_size = 1024u32;
-        let num_workgroups = (n_pixels + workgroup_size - 1) / workgroup_size;
-
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("compute_pass"),
-                timestamp_writes: None,
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("compute_bind_group"),
+                layout: &pipeline.layout,
+                entries: &bind_entries,
             });
-            pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(num_workgroups, 1, 1);
-        }
-        encoder.copy_buffer_to_buffer(&gpu_buffers[output_idx], 0, &readback, 0, output_size);
-        self.queue.submit(Some(encoder.finish()));
 
-        // Read back
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).unwrap();
+            // Readback buffer
+            let output_size = bindings[output_idx].data.len() as u64;
+            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: output_size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+
+            // Dispatch
+            let workgroup_size = 1024u32;
+            let num_workgroups = (n_pixels + workgroup_size - 1) / workgroup_size;
+
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("compute_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&pipeline.pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(num_workgroups, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&gpu_buffers[output_idx], 0, &readback, 0, output_size);
+            self.device.queue.submit(Some(encoder.finish()));
+            vec![readback]
         });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().unwrap().unwrap();
-
-        let data = slice.get_mapped_range();
-        let result: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        readback.unmap();
-        let _t_total = t_start.elapsed();
-        let _ = t_compile;
-        result
+        self.wait(read.read()).remove(0)
     }
 
     /// GPU separable Gaussian blur via two FIR passes (horizontal then vertical).
     /// Kernel weights are computed on CPU and uploaded as a storage buffer.
     /// Two ping-pong image buffers minimize allocations.
     pub fn gaussian_blur_gpu(&self, img: &ImageBuf, sigma: f32) -> ImageBuf {
-        use wgpu::util::DeviceExt;
         let radius = fir_blur_radius(sigma);
         let kernel_size = (2 * radius + 1) as usize;
 
@@ -361,158 +332,150 @@ impl WgpuBackend {
         let n_pixels = (w as usize) * (h as usize);
         let img_bytes = n_pixels * 3 * 4;
 
-        let make_buf = |label: &str| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
+        let read = self.device.submit_and_read(|| {
+            let make_buf = |label: &str| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: img_bytes as u64,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                })
+            };
+            let buf_in = make_buf("blur_in");
+            let buf_mid = make_buf("blur_mid");
+            let buf_out = make_buf("blur_out");
+
+            let input_f32 = scalars_to_f32(&img.data);
+            self.device
+                .queue
+                .write_buffer(&buf_in, 0, bytemuck::cast_slice(&input_f32));
+
+            let kernel_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("gaussian_kernel"),
+                    contents: bytemuck::cast_slice(&kernel_f32),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+
+            #[repr(C)]
+            #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+            struct Params {
+                width: u32,
+                height: u32,
+                radius: u32,
+                _pad: u32,
+            }
+            let params = Params {
+                width: w,
+                height: h,
+                radius,
+                _pad: 0,
+            };
+            let params_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("gaussian_params"),
+                    contents: bytemuck::bytes_of(&params),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+
+            let layout = &[
+                wgpu::BufferBindingType::Uniform,
+                wgpu::BufferBindingType::Storage { read_only: true },
+                wgpu::BufferBindingType::Storage { read_only: true },
+                wgpu::BufferBindingType::Storage { read_only: false },
+            ];
+            let h_pipe = self.cached_pipeline(
+                include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"),
+                layout,
+            );
+            let v_pipe = self.cached_pipeline(
+                include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"),
+                layout,
+            );
+
+            let bg_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bg_blur_h"),
+                layout: &h_pipe.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buf_in.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: kernel_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: buf_mid.as_entire_binding(),
+                    },
+                ],
+            });
+            let bg_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bg_blur_v"),
+                layout: &v_pipe.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buf_mid.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: kernel_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: buf_out.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("blur_readback"),
                 size: img_bytes as u64,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
-            })
-        };
-        let buf_in = make_buf("blur_in");
-        let buf_mid = make_buf("blur_mid");
-        let buf_out = make_buf("blur_out");
-
-        let input_f32 = scalars_to_f32(&img.data);
-        self.queue
-            .write_buffer(&buf_in, 0, bytemuck::cast_slice(&input_f32));
-
-        let kernel_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("gaussian_kernel"),
-                contents: bytemuck::cast_slice(&kernel_f32),
-                usage: wgpu::BufferUsages::STORAGE,
             });
 
-        #[repr(C)]
-        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-        struct Params {
-            width: u32,
-            height: u32,
-            radius: u32,
-            _pad: u32,
-        }
-        let params = Params {
-            width: w,
-            height: h,
-            radius,
-            _pad: 0,
-        };
-        let params_buf = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("gaussian_params"),
-                contents: bytemuck::bytes_of(&params),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-
-        let layout = &[
-            wgpu::BufferBindingType::Uniform,
-            wgpu::BufferBindingType::Storage { read_only: true },
-            wgpu::BufferBindingType::Storage { read_only: true },
-            wgpu::BufferBindingType::Storage { read_only: false },
-        ];
-        let h_pipe = self.cached_pipeline(
-            include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"),
-            layout,
-        );
-        let v_pipe = self.cached_pipeline(
-            include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"),
-            layout,
-        );
-
-        let bg_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_blur_h"),
-            layout: &h_pipe.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buf_in.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: kernel_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buf_mid.as_entire_binding(),
-                },
-            ],
+            let wg_x = w.div_ceil(16);
+            let wg_y = h.div_ceil(16);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("blur_h"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&h_pipe.pipeline);
+                pass.set_bind_group(0, &bg_h, &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("blur_v"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&v_pipe.pipeline);
+                pass.set_bind_group(0, &bg_v, &[]);
+                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            }
+            encoder.copy_buffer_to_buffer(&buf_out, 0, &readback, 0, img_bytes as u64);
+            self.device.queue.submit(Some(encoder.finish()));
+            vec![readback]
         });
-        let bg_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_blur_v"),
-            layout: &v_pipe.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: params_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buf_mid.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: kernel_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: buf_out.as_entire_binding(),
-                },
-            ],
-        });
-
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("blur_readback"),
-            size: img_bytes as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let wg_x = w.div_ceil(16);
-        let wg_y = h.div_ceil(16);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("blur_h"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&h_pipe.pipeline);
-            pass.set_bind_group(0, &bg_h, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, 1);
-        }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("blur_v"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&v_pipe.pipeline);
-            pass.set_bind_group(0, &bg_v, &[]);
-            pass.dispatch_workgroups(wg_x, wg_y, 1);
-        }
-        encoder.copy_buffer_to_buffer(&buf_out, 0, &readback, 0, img_bytes as u64);
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).unwrap();
-        });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().unwrap().unwrap();
-        let data = slice.get_mapped_range();
-        let out_f32: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        readback.unmap();
-
-        ImageBuf::from_data(w, h, f32_to_scalars(out_f32))
+        let data = self.wait(read.read()).remove(0);
+        ImageBuf::from_data(w, h, f32_to_scalars(data))
     }
 
     /// Blur `img` with every sigma in `sigmas`, all within a single command
@@ -522,7 +485,6 @@ impl WgpuBackend {
     /// Used by halation (multi-bounce blurs of the same source) and any
     /// caller that needs the same input at several radii.
     pub fn gaussian_blur_multi_gpu(&self, img: &ImageBuf, sigmas: &[f32]) -> Vec<ImageBuf> {
-        use wgpu::util::DeviceExt;
         assert!(!sigmas.is_empty(), "gaussian_blur_multi_gpu: empty sigmas");
 
         let w = img.width;
@@ -530,221 +492,255 @@ impl WgpuBackend {
         let n_pixels = (w as usize) * (h as usize);
         let img_bytes = n_pixels * 3 * 4;
 
-        let make_buf = |label: &str| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: img_bytes as u64,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            })
-        };
-
-        // Input is uploaded once. Mid is shared between the H and V passes
-        // of each sigma — wgpu inserts a barrier between compute passes so
-        // pass N's H write of `mid` waits on pass N-1's V read.
-        let buf_in = make_buf("blur_multi_in");
-        let buf_mid = make_buf("blur_multi_mid");
-
-        let input_f32 = scalars_to_f32(&img.data);
-        self.queue
-            .write_buffer(&buf_in, 0, bytemuck::cast_slice(&input_f32));
-
-        // One output buffer per sigma.
-        let bufs_out: Vec<_> = (0..sigmas.len())
-            .map(|i| make_buf(&format!("blur_multi_out_{i}")))
-            .collect();
-
-        // Pipelines (cached across calls).
-        let layout = &[
-            wgpu::BufferBindingType::Uniform,
-            wgpu::BufferBindingType::Storage { read_only: true },
-            wgpu::BufferBindingType::Storage { read_only: true },
-            wgpu::BufferBindingType::Storage { read_only: false },
-        ];
-        let h_pipe = self.cached_pipeline(
-            include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"),
-            layout,
-        );
-        let v_pipe = self.cached_pipeline(
-            include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"),
-            layout,
-        );
-
-        #[repr(C)]
-        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-        struct Params {
-            width: u32,
-            height: u32,
-            radius: u32,
-            _pad: u32,
-        }
-
-        // Pre-build per-sigma kernel/params/bind groups. The struct owns
-        // the kernel/params buffers so they outlive the encoder.
-        #[allow(dead_code)]
-        struct PerSigma {
-            params_buf: wgpu::Buffer,
-            kernel_buf: wgpu::Buffer,
-            bg_h: wgpu::BindGroup,
-            bg_v: wgpu::BindGroup,
-        }
-
-        let per_sigma: Vec<PerSigma> = sigmas
-            .iter()
-            .enumerate()
-            .map(|(i, &sigma)| {
-                let radius = fir_blur_radius(sigma);
-                let kernel_size = (2 * radius + 1) as usize;
-                let sigma_f64 = sigma as f64;
-                let two_sigma_sq = 2.0 * sigma_f64 * sigma_f64;
-                let r_i32 = radius as i32;
-                let mut kernel = Vec::with_capacity(kernel_size);
-                for k in 0..kernel_size {
-                    let x = (k as i32 - r_i32) as f64;
-                    kernel.push((-x * x / two_sigma_sq).exp());
-                }
-                let sum: f64 = kernel.iter().sum();
-                let kernel_f32: Vec<f32> = kernel.into_iter().map(|v| (v / sum) as f32).collect();
-
-                let kernel_buf =
-                    self.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&format!("blur_multi_kernel_{i}")),
-                            contents: bytemuck::cast_slice(&kernel_f32),
-                            usage: wgpu::BufferUsages::STORAGE,
-                        });
-
-                let params = Params {
-                    width: w,
-                    height: h,
-                    radius,
-                    _pad: 0,
-                };
-                let params_buf =
-                    self.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some(&format!("blur_multi_params_{i}")),
-                            contents: bytemuck::bytes_of(&params),
-                            usage: wgpu::BufferUsages::UNIFORM,
-                        });
-
-                let bg_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&format!("bg_blur_multi_h_{i}")),
-                    layout: &h_pipe.layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: buf_in.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: kernel_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: buf_mid.as_entire_binding(),
-                        },
-                    ],
-                });
-                let bg_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(&format!("bg_blur_multi_v_{i}")),
-                    layout: &v_pipe.layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: params_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: buf_mid.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: kernel_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: bufs_out[i].as_entire_binding(),
-                        },
-                    ],
-                });
-
-                PerSigma {
-                    params_buf,
-                    kernel_buf,
-                    bg_h,
-                    bg_v,
-                }
-            })
-            .collect();
-
-        // One readback buffer per sigma — wgpu caps a single buffer at
-        // ~256 MB on Metal, so a 4×6 MP combined readback would overflow.
-        // Per-sigma buffers stay well under the cap (72 MB at 6 MP).
-        let readbacks: Vec<_> = (0..sigmas.len())
-            .map(|i| {
+        let read = self.device.submit_and_read(|| {
+            let make_buf = |label: &str| {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(&format!("blur_multi_readback_{i}")),
+                    label: Some(label),
                     size: img_bytes as u64,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 })
-            })
-            .collect();
+            };
 
-        let wg_x = w.div_ceil(16);
-        let wg_y = h.div_ceil(16);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (i, ps) in per_sigma.iter().enumerate() {
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(&format!("blur_multi_h_{i}")),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&h_pipe.pipeline);
-                pass.set_bind_group(0, &ps.bg_h, &[]);
-                pass.dispatch_workgroups(wg_x, wg_y, 1);
+            // Input is uploaded once. Mid is shared between the H and V passes
+            // of each sigma — wgpu inserts a barrier between compute passes so
+            // pass N's H write of `mid` waits on pass N-1's V read.
+            let buf_in = make_buf("blur_multi_in");
+            let buf_mid = make_buf("blur_multi_mid");
+
+            let input_f32 = scalars_to_f32(&img.data);
+            self.device
+                .queue
+                .write_buffer(&buf_in, 0, bytemuck::cast_slice(&input_f32));
+
+            // One output buffer per sigma.
+            let bufs_out: Vec<_> = (0..sigmas.len())
+                .map(|i| make_buf(&format!("blur_multi_out_{i}")))
+                .collect();
+
+            // Pipelines (cached across calls).
+            let layout = &[
+                wgpu::BufferBindingType::Uniform,
+                wgpu::BufferBindingType::Storage { read_only: true },
+                wgpu::BufferBindingType::Storage { read_only: true },
+                wgpu::BufferBindingType::Storage { read_only: false },
+            ];
+            let h_pipe = self.cached_pipeline(
+                include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_h.wgsl"),
+                layout,
+            );
+            let v_pipe = self.cached_pipeline(
+                include_str!("../../spektrafilm-shaders/wgsl/gaussian_blur_v.wgsl"),
+                layout,
+            );
+
+            #[repr(C)]
+            #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+            struct Params {
+                width: u32,
+                height: u32,
+                radius: u32,
+                _pad: u32,
             }
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(&format!("blur_multi_v_{i}")),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&v_pipe.pipeline);
-                pass.set_bind_group(0, &ps.bg_v, &[]);
-                pass.dispatch_workgroups(wg_x, wg_y, 1);
+
+            // Pre-build per-sigma kernel/params/bind groups. The struct owns
+            // the kernel/params buffers so they outlive the encoder.
+            #[allow(dead_code)]
+            struct PerSigma {
+                params_buf: wgpu::Buffer,
+                kernel_buf: wgpu::Buffer,
+                bg_h: wgpu::BindGroup,
+                bg_v: wgpu::BindGroup,
             }
-            encoder.copy_buffer_to_buffer(&bufs_out[i], 0, &readbacks[i], 0, img_bytes as u64);
-        }
-        // `per_sigma` and `bufs_out` are alive until the function returns,
-        // which is after `queue.submit()` — so all referenced buffers stay
-        // valid for the encoded work.
-        self.queue.submit(Some(encoder.finish()));
 
-        // Map every readback, then poll once.
-        for rb in &readbacks {
-            let slice = rb.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        }
-        self.device.poll(wgpu::Maintain::Wait);
+            let per_sigma: Vec<PerSigma> = sigmas
+                .iter()
+                .enumerate()
+                .map(|(i, &sigma)| {
+                    let radius = fir_blur_radius(sigma);
+                    let kernel_size = (2 * radius + 1) as usize;
+                    let sigma_f64 = sigma as f64;
+                    let two_sigma_sq = 2.0 * sigma_f64 * sigma_f64;
+                    let r_i32 = radius as i32;
+                    let mut kernel = Vec::with_capacity(kernel_size);
+                    for k in 0..kernel_size {
+                        let x = (k as i32 - r_i32) as f64;
+                        kernel.push((-x * x / two_sigma_sq).exp());
+                    }
+                    let sum: f64 = kernel.iter().sum();
+                    let kernel_f32: Vec<f32> =
+                        kernel.into_iter().map(|v| (v / sum) as f32).collect();
 
-        let mut out_imgs = Vec::with_capacity(sigmas.len());
-        for rb in &readbacks {
-            let slice = rb.slice(..);
-            let data = slice.get_mapped_range();
-            let chunk: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-            out_imgs.push(ImageBuf::from_data(w, h, f32_to_scalars(chunk)));
-            drop(data);
-            rb.unmap();
-        }
+                    let kernel_buf =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some(&format!("blur_multi_kernel_{i}")),
+                                contents: bytemuck::cast_slice(&kernel_f32),
+                                usage: wgpu::BufferUsages::STORAGE,
+                            });
 
-        out_imgs
+                    let params = Params {
+                        width: w,
+                        height: h,
+                        radius,
+                        _pad: 0,
+                    };
+                    let params_buf =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some(&format!("blur_multi_params_{i}")),
+                                contents: bytemuck::bytes_of(&params),
+                                usage: wgpu::BufferUsages::UNIFORM,
+                            });
+
+                    let bg_h = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&format!("bg_blur_multi_h_{i}")),
+                        layout: &h_pipe.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: params_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: buf_in.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: kernel_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: buf_mid.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    let bg_v = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&format!("bg_blur_multi_v_{i}")),
+                        layout: &v_pipe.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: params_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: buf_mid.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: kernel_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: bufs_out[i].as_entire_binding(),
+                            },
+                        ],
+                    });
+
+                    PerSigma {
+                        params_buf,
+                        kernel_buf,
+                        bg_h,
+                        bg_v,
+                    }
+                })
+                .collect();
+
+            // One readback buffer per sigma — wgpu caps a single buffer at
+            // ~256 MB on Metal, so a 4×6 MP combined readback would overflow.
+            // Per-sigma buffers stay well under the cap (72 MB at 6 MP).
+            let readbacks: Vec<_> = (0..sigmas.len())
+                .map(|i| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(&format!("blur_multi_readback_{i}")),
+                        size: img_bytes as u64,
+                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+                .collect();
+
+            let wg_x = w.div_ceil(16);
+            let wg_y = h.div_ceil(16);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            for (i, ps) in per_sigma.iter().enumerate() {
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(&format!("blur_multi_h_{i}")),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&h_pipe.pipeline);
+                    pass.set_bind_group(0, &ps.bg_h, &[]);
+                    pass.dispatch_workgroups(wg_x, wg_y, 1);
+                }
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some(&format!("blur_multi_v_{i}")),
+                        timestamp_writes: None,
+                    });
+                    pass.set_pipeline(&v_pipe.pipeline);
+                    pass.set_bind_group(0, &ps.bg_v, &[]);
+                    pass.dispatch_workgroups(wg_x, wg_y, 1);
+                }
+                encoder.copy_buffer_to_buffer(&bufs_out[i], 0, &readbacks[i], 0, img_bytes as u64);
+            }
+            self.device.queue.submit(Some(encoder.finish()));
+            readbacks
+        });
+        self.wait(read.read())
+            .into_iter()
+            .map(|data| ImageBuf::from_data(w, h, f32_to_scalars(data)))
+            .collect()
+    }
+
+    /// Render the film chain, and block until the image is ready.
+    pub fn run_film_chain(&self, p: &crate::FilmChainParams<'_>) -> ImageBuf {
+        let start = std::time::Instant::now();
+        let pending = self.start_film_chain(p);
+        let setup_ms = start.elapsed().as_secs_f32() * 1000.0;
+        let image = self.wait(pending.read());
+        tracing::debug!(
+            cpu_setup_ms = format!("{setup_ms:.1}"),
+            gpu_and_readback_ms =
+                format!("{:.1}", start.elapsed().as_secs_f32() * 1000.0 - setup_ms),
+            "film chain timings"
+        );
+        image
+    }
+}
+
+#[cfg(feature = "wgpu-backend")]
+impl WgpuBackend {
+    /// Start to render the film chain and read its result back. This does not
+    /// block. [`PendingImage::read`] returns the image, or any error.
+    pub fn start_film_chain(&self, p: &crate::FilmChainParams<'_>) -> PendingImage {
+        let read = self.device.submit_and_read(|| {
+            let (mut encoder, output) = self.encode_film_chain(p);
+            // Zero-copy path: if the output buffer can be mapped, read it
+            // directly. Otherwise, copy it into a buffer that can be.
+            let target = if self.device.can_map_storage() {
+                output
+            } else {
+                let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    size: output.size(),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, output.size());
+                readback
+            };
+            self.device.queue.submit(Some(encoder.finish()));
+            vec![target]
+        });
+        PendingImage {
+            width: p.image.width,
+            height: p.image.height,
+            read,
+        }
     }
 
     /// GPU-resident pipeline: runs the front pass (hanatos LUT lookup or
@@ -752,10 +748,14 @@ impl WgpuBackend {
     /// halation, density curves, DIR, grain, print spectral, enlarger
     /// diffusion, scan spectral, glare, gamut compression, scanner lens blur,
     /// and unsharp as a single command buffer with ping-pong image storage.
-    /// Only one upload at the start and one readback at the end.
-    pub fn run_film_chain(&self, p: &crate::FilmChainParams<'_>) -> ImageBuf {
-        use wgpu::util::DeviceExt;
-        let t_start = std::time::Instant::now();
+    /// The image is uploaded once, at the start.
+    ///
+    /// Returns the commands, which are not submitted yet, and the buffer that
+    /// will hold the final image as packed f32 RGB.
+    fn encode_film_chain(
+        &self,
+        p: &crate::FilmChainParams<'_>,
+    ) -> (wgpu::CommandEncoder, wgpu::Buffer) {
         // Pull all references into locals so the existing body below
         // doesn't need a rewrite — only the param sources change.
         let image = p.image;
@@ -791,10 +791,7 @@ impl WgpuBackend {
                 mapped_at_creation: false,
             })
         };
-        let mappable = self
-            .device
-            .features()
-            .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+        let mappable = self.device.can_map_storage();
 
         // buf_a is the input/ping-pong buffer. The dominant per-frame cost was
         // the input upload: `queue.write_buffer` stages CPU→GPU through a slow
@@ -802,8 +799,8 @@ impl WgpuBackend {
         // MAPPABLE_PRIMARY_BUFFERS we create buf_a already mapped (MAP_WRITE)
         // and memcpy the input straight into its (shared) memory — no staging.
         let input_f32 = scalars_to_f32(&image.data);
-        let buf_a = if mappable {
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let mapped_a = if mappable {
+            self.device.create_mapped_buffer(&wgpu::BufferDescriptor {
                 label: Some("img_a"),
                 size: img_bytes as u64,
                 usage: wgpu::BufferUsages::STORAGE
@@ -811,7 +808,11 @@ impl WgpuBackend {
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::MAP_WRITE,
                 mapped_at_creation: true,
-            });
+            })
+        } else {
+            None
+        };
+        let buf_a = if let Some(buf) = mapped_a {
             buf.slice(..)
                 .get_mapped_range_mut()
                 .copy_from_slice(bytemuck::cast_slice(&input_f32));
@@ -819,7 +820,8 @@ impl WgpuBackend {
             buf
         } else {
             let buf = make_img_buf("img_a");
-            self.queue
+            self.device
+                .queue
                 .write_buffer(&buf, 0, bytemuck::cast_slice(&input_f32));
             buf
         };
@@ -1342,18 +1344,6 @@ impl WgpuBackend {
             ],
         });
 
-        // Readback buffer (for the final image only) — only needed when we
-        // can't map buf_b directly. Skipping it on the mappable path also
-        // avoids allocating a second full-image buffer per frame.
-        let readback = (!mappable).then(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: img_bytes as u64,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-
         // ── Halation auxiliary buffers + bind groups (only if active) ────
         // Allocated up-front so they live for the encoder. The two ping-pong
         // buffers `buf_a` / `buf_b` are reused as blur input/mid; the new
@@ -1628,43 +1618,7 @@ impl WgpuBackend {
         // display-ready pixels without a CPU full-frame post pass.
         post_scan_state.encode_passes(&mut encoder, n_pixels);
 
-        // Zero-copy path: when buf_b is mappable, skip the blit and map it
-        // directly below. Otherwise stage it into the MAP_READ readback buffer.
-        if let Some(rb) = readback.as_ref() {
-            encoder.copy_buffer_to_buffer(&buf_b, 0, rb, 0, img_bytes as u64);
-        }
-        // Everything since function entry: CPU-side param prep, buffer
-        // creation/uploads, and command encoding.
-        let cpu_setup_ms = t_start.elapsed().as_secs_f32() * 1000.0;
-        self.queue.submit(Some(encoder.finish()));
-
-        // Single sync point at the end. Map buf_b directly on the zero-copy
-        // path, or the staging buffer otherwise.
-        let map_target = readback.as_ref().unwrap_or(&buf_b);
-        let slice = map_target.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).unwrap();
-        });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv().unwrap().unwrap();
-        let gpu_wait_ms = t_start.elapsed().as_secs_f32() * 1000.0 - cpu_setup_ms;
-        let data = slice.get_mapped_range();
-        let out_f32: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        map_target.unmap();
-
-        let out = ImageBuf::from_data(image.width, image.height, f32_to_scalars(out_f32));
-        tracing::debug!(
-            cpu_setup_ms = format!("{cpu_setup_ms:.1}"),
-            gpu_wait_ms = format!("{gpu_wait_ms:.1}"),
-            readback_ms = format!(
-                "{:.1}",
-                t_start.elapsed().as_secs_f32() * 1000.0 - cpu_setup_ms - gpu_wait_ms
-            ),
-            "film chain timings"
-        );
-        out
+        (encoder, buf_b)
     }
 
     /// Get-or-compile a pipeline by shader source + binding layout. Cached by
@@ -1673,7 +1627,7 @@ impl WgpuBackend {
         &self,
         shader_source: &'static str,
         binding_types: &[wgpu::BufferBindingType],
-    ) -> CachedPipelineRef {
+    ) -> CachedPipeline {
         let entries: Vec<wgpu::BindGroupLayoutEntry> = binding_types
             .iter()
             .enumerate()
@@ -1688,27 +1642,24 @@ impl WgpuBackend {
                 count: None,
             })
             .collect();
-        let entries_for_compile = entries;
-        let mut cache = self.pipeline_cache.lock().unwrap();
-        let key = shader_source.as_ptr() as usize;
-        if !cache.contains_key(&key) {
+        self.device.pipeline(shader_source, || {
             let shader = self
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("compute_shader"),
                     source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(shader_source)),
                 });
-            let bind_group_layout =
-                self.device
-                    .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                        label: Some("compute_layout"),
-                        entries: &entries_for_compile,
-                    });
+            let layout = self
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("compute_layout"),
+                    entries: &entries,
+                });
             let pipeline_layout =
                 self.device
                     .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("compute_pipeline_layout"),
-                        bind_group_layouts: &[&bind_group_layout],
+                        bind_group_layouts: &[&layout],
                         push_constant_ranges: &[],
                     });
             let pipeline = self
@@ -1721,39 +1672,19 @@ impl WgpuBackend {
                     compilation_options: Default::default(),
                     cache: None,
                 });
-            cache.insert(
-                key,
-                CachedPipeline {
-                    bind_group_layout,
-                    pipeline,
-                },
-            );
-        }
-        // Drop the guard but the underlying Arc keeps the entries alive.
-        // Return cloned handles.
-        let cached = cache.get(&key).unwrap();
-        CachedPipelineRef {
-            pipeline: cached.pipeline.clone(),
-            layout: cached.bind_group_layout.clone(),
-        }
+            CachedPipeline { pipeline, layout }
+        })
     }
 }
 
-#[cfg(feature = "wgpu-backend")]
-#[derive(Clone)]
-struct CachedPipelineRef {
-    pipeline: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
-}
-
-#[cfg(feature = "wgpu-backend")]
+#[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 struct GpuBuffer {
     data: Vec<u8>,
     binding_type: wgpu::BufferBindingType,
     usage: wgpu::BufferUsages,
 }
 
-#[cfg(feature = "wgpu-backend")]
+#[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 impl GpuBuffer {
     fn uniform(data: &[u8]) -> Self {
         Self {
@@ -1778,7 +1709,7 @@ impl GpuBuffer {
     }
 }
 
-#[cfg(feature = "wgpu-backend")]
+#[cfg(all(feature = "wgpu-backend", not(target_arch = "wasm32")))]
 impl ComputeBackend for WgpuBackend {
     fn colorspace_convert(&self, img: &ImageBuf, matrix: &[[f32; 3]; 3]) -> ImageBuf {
         cpu_backend::CpuBackend.colorspace_convert(img, matrix)
@@ -2150,8 +2081,8 @@ struct HalationState {
     halation_accumulate: Vec<DispatchJob>, // one add_scaled per bounce
     halation_final_add: DispatchJob,
     halation_renormalize: Option<DispatchJob>,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
 }
 
 #[cfg(feature = "wgpu-backend")]
@@ -2165,13 +2096,13 @@ struct BlurJob {
 #[cfg(feature = "wgpu-backend")]
 struct DispatchJob {
     _params_buf: wgpu::Buffer,
-    pipeline: CachedPipelineRef,
+    pipeline: CachedPipeline,
     bg: wgpu::BindGroup,
 }
 
 #[cfg(feature = "wgpu-backend")]
 fn build_halation_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     hp: &crate::HalationGpuParams,
     width: u32,
     height: u32,
@@ -2179,7 +2110,6 @@ fn build_halation_state(
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> HalationState {
-    use wgpu::util::DeviceExt;
     let n_pixels = (width as usize) * (height as usize);
     let img_bytes = (n_pixels * 3 * 4) as u64;
 
@@ -2660,7 +2590,7 @@ impl HalationState {
 /// (downsample / upsample).
 #[cfg(feature = "wgpu-backend")]
 struct GridJob {
-    pipeline: CachedPipelineRef,
+    pipeline: CachedPipeline,
     bg: wgpu::BindGroup,
     out_w: u32,
     out_h: u32,
@@ -2685,8 +2615,8 @@ struct DiffusionState {
     small_acc: wgpu::Buffer,
     _upsampled: wgpu::Buffer,
     buf_mix: wgpu::Buffer,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
     downsample: GridJob,
     blur_jobs: Vec<BlurJob>,
     accumulate: Vec<DispatchJob>,
@@ -2697,14 +2627,13 @@ struct DiffusionState {
 
 #[cfg(feature = "wgpu-backend")]
 fn build_diffusion_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     plan: &crate::DiffusionGpuPlan,
     width: u32,
     height: u32,
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> DiffusionState {
-    use wgpu::util::DeviceExt;
     let small_w = plan.small_w;
     let small_h = plan.small_h;
     let n_full = (width as usize) * (height as usize);
@@ -3144,14 +3073,14 @@ impl DiffusionState {
 struct SimpleBlurState {
     _dst: wgpu::Buffer,
     blur: BlurJob,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
     n_bytes: u64,
 }
 
 #[cfg(feature = "wgpu-backend")]
 fn build_simple_blur_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     sigma: f32,
     width: u32,
     height: u32,
@@ -3160,7 +3089,6 @@ fn build_simple_blur_state(
     label: &str,
     backend: &WgpuBackend,
 ) -> SimpleBlurState {
-    use wgpu::util::DeviceExt;
     let n_bytes = (width as u64) * (height as u64) * 3 * 4;
     let dst = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{label}_blur_dst")),
@@ -3318,13 +3246,12 @@ struct HighlightBoostState {
 
 #[cfg(feature = "wgpu-backend")]
 fn build_highlight_boost_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     hp: &crate::HighlightBoostGpuParams,
     n_pixels: u32,
     img: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> HighlightBoostState {
-    use wgpu::util::DeviceExt;
     let n_values = n_pixels * 3;
     let mut counts = Vec::new();
     let mut values = n_values;
@@ -3507,13 +3434,12 @@ impl InplaceUnaryState {
 
 #[cfg(feature = "wgpu-backend")]
 fn build_log_to_linear_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     n_pixels: u32,
     scale: f32,
     img: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> InplaceUnaryState {
-    use wgpu::util::DeviceExt;
     #[repr(C)]
     #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
     struct Params {
@@ -3562,12 +3488,11 @@ fn build_log_to_linear_state(
 
 #[cfg(feature = "wgpu-backend")]
 fn build_linear_to_log_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     n_pixels: u32,
     img: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> InplaceUnaryState {
-    use wgpu::util::DeviceExt;
     #[repr(C)]
     #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
     struct Params {
@@ -3614,13 +3539,12 @@ fn build_linear_to_log_state(
 
 #[cfg(feature = "wgpu-backend")]
 fn build_post_scan_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     n_pixels: u32,
     output_cctf_encoding: bool,
     img: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> InplaceUnaryState {
-    use wgpu::util::DeviceExt;
     #[repr(C)]
     #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
     struct Params {
@@ -3686,8 +3610,8 @@ struct DirState {
     lerp_accumulate: DispatchJob, // buf_mix += w * buf_correction (tail_part)
     subtract: DispatchJob,        // buf_b -= buf_mix
     density_curve_0: DispatchJob, // re-interp density curves
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
     /// Buffers we own that the bind groups reference (log_exp, curves) —
     /// kept alive for the encoder's lifetime.
     _owned: Vec<wgpu::Buffer>,
@@ -3695,7 +3619,7 @@ struct DirState {
 
 #[cfg(feature = "wgpu-backend")]
 fn build_dir_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     dp: &crate::DirCouplersGpuParams<'_>,
     width: u32,
     height: u32,
@@ -3703,7 +3627,6 @@ fn build_dir_state(
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> DirState {
-    use wgpu::util::DeviceExt;
     let n_pixels = (width as usize) * (height as usize);
     let img_bytes = (n_pixels * 3 * 4) as u64;
 
@@ -4219,14 +4142,14 @@ impl DirState {
 struct UnsharpState {
     blur: BlurJob,
     combine: DispatchJob,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
     out_buf: wgpu::Buffer, // combine target; copied back to buf_b at the end
 }
 
 #[cfg(feature = "wgpu-backend")]
 fn build_unsharp_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     up: &crate::UnsharpGpuParams,
     width: u32,
     height: u32,
@@ -4234,7 +4157,6 @@ fn build_unsharp_state(
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> UnsharpState {
-    use wgpu::util::DeviceExt;
     let n_pixels = (width as usize) * (height as usize);
     let img_bytes = (n_pixels * 3 * 4) as u64;
 
@@ -4504,13 +4426,13 @@ struct GlareState {
     gen_dispatch: DispatchJob,
     blur: Option<BlurJob>,
     apply_dispatch: DispatchJob,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
 }
 
 #[cfg(feature = "wgpu-backend")]
 fn build_glare_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     gp: &crate::GlareGpuParams,
     width: u32,
     height: u32,
@@ -4518,7 +4440,6 @@ fn build_glare_state(
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> GlareState {
-    use wgpu::util::DeviceExt;
     let n_pixels = (width as usize) * (height as usize);
     let img_bytes = (n_pixels * 3 * 4) as u64;
 
@@ -4815,13 +4736,12 @@ struct GamutState {
 
 #[cfg(feature = "wgpu-backend")]
 fn build_gamut_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     gp: &crate::GamutGpuParams<'_>,
     buf_b: &wgpu::Buffer,
     n_pixels: u32,
     backend: &WgpuBackend,
 ) -> GamutState {
-    use wgpu::util::DeviceExt;
     let pipe = backend.cached_pipeline(
         include_str!("../../spektrafilm-shaders/wgsl/gamut_compress.wgsl"),
         &[
@@ -4928,13 +4848,13 @@ impl GamutState {
 struct GrainState {
     grain_dispatch: DispatchJob,
     blur: Option<BlurJob>,
-    blur_pipe_h: CachedPipelineRef,
-    blur_pipe_v: CachedPipelineRef,
+    blur_pipe_h: CachedPipeline,
+    blur_pipe_v: CachedPipeline,
 }
 
 #[cfg(feature = "wgpu-backend")]
 fn build_grain_state(
-    device: &wgpu::Device,
+    device: &GpuDevice,
     gp: &crate::GrainGpuParams,
     width: u32,
     height: u32,
@@ -4942,7 +4862,6 @@ fn build_grain_state(
     buf_b: &wgpu::Buffer,
     backend: &WgpuBackend,
 ) -> GrainState {
-    use wgpu::util::DeviceExt;
     let n_pixels = (width as usize) * (height as usize);
 
     let grain_pipe = backend.cached_pipeline(
@@ -5185,3 +5104,6 @@ fn is_uniform(xs: &[f64]) -> bool {
     }
     true
 }
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+mod gpu_tests;

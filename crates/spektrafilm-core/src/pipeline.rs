@@ -5,7 +5,7 @@
 ///   2. Process virtual gray card through filming to get midgray spectral density
 ///   3. Compute print exposure normalization factor from midgray spectral density
 ///   4. Pass all calibration data to the pipeline stages
-use spektrafilm_gpu::ComputeBackend;
+use spektrafilm_gpu::{ComputeBackend, FilmChainParams};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::platform::StageTimer;
 use spektrafilm_math::spectral::TcLut;
@@ -458,7 +458,7 @@ impl Pipeline {
         // runs at the chosen resolution. pixel_size_um is derived per-stage
         // from the image dims, so it follows automatically.
         let t = StageTimer::start();
-        let image = self.rescale_working(image);
+        let image = self.rescale_working(&image).unwrap_or(image);
         t.finish("rescale");
         tracing::info!(backend = backend.name(), "pipeline: start");
 
@@ -482,7 +482,8 @@ impl Pipeline {
         // highlight boost, and enlarger diffusion. Backends that do not
         // implement the resident chain return `None` and fall through.
         if self.tc_lut.is_some() || self.mallett_core.is_some() {
-            if let Some(out) = self.try_gpu_resident(&image, backend, &color_ref) {
+            let run = |chain: &FilmChainParams<'_>| backend.try_run_film_chain(chain);
+            if let Some(out) = self.with_film_chain(&image, &color_ref, run).flatten() {
                 tracing::info!("pipeline: gpu-resident fast path complete");
                 if backend.resident_chain_applies_post_scan() {
                     return out;
@@ -577,7 +578,8 @@ impl Pipeline {
             &self.print_illuminant,
             self.print_exposure_factor,
         );
-        let out = self.try_gpu_resident(image, backend, &color_ref)?;
+        let out =
+            self.with_film_chain(image, &color_ref, |chain| backend.try_run_film_chain(chain))??;
         if backend.resident_chain_applies_post_scan() {
             Some(out)
         } else {
@@ -585,20 +587,49 @@ impl Pipeline {
         }
     }
 
+    /// Pass everything that the GPU film chain needs for `image` to `run`, and
+    /// return what `run` returns. There is no per-stage or CPU fallback. With
+    /// the same GPU, the chain renders the same image as `process`:
+    ///
+    /// ```ignore
+    /// let pending = pipeline.film_chain(&image, |chain| gpu.start_film_chain(chain))?;
+    /// let rendered = pending.read().await?;
+    /// ```
+    ///
+    /// Fails if this pipeline cannot use the film chain. The error says why.
+    pub fn film_chain<R>(
+        &self,
+        image: &ImageBuf,
+        run: impl FnOnce(&FilmChainParams<'_>) -> R,
+    ) -> Result<R, String> {
+        let rescaled = self.rescale_working(image);
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        self.with_film_chain(rescaled.as_ref().unwrap_or(image), &color_ref, run)
+            .ok_or_else(|| {
+                "the GPU film chain needs a pipeline made by Pipeline::new_with_spectral".into()
+            })
+    }
+
     /// Resize the working image by `io.upscale_factor` (bicubic), mirroring
-    /// Python's `ResizingService.crop_and_rescale`. No-op at factor 1.0.
-    /// Lets callers trade resolution for speed (the whole pipeline, and the
+    /// Python's `ResizingService.crop_and_rescale`. Returns `None` if the size
+    /// stays the same. Lets callers trade resolution for speed (the whole pipeline, and the
     /// diffusion-filter kernel, scale with the image).
-    fn rescale_working(&self, image: ImageBuf) -> ImageBuf {
+    fn rescale_working(&self, image: &ImageBuf) -> Option<ImageBuf> {
         use spektrafilm_math::precision::{Scalar, from_f32, to_f32};
         let uf = self.params.io.upscale_factor;
         if uf <= 0.0 || (uf - 1.0).abs() < 1e-6 {
-            return image;
+            return None;
         }
         let new_w = (((image.width as f32) * uf).round() as u32).max(1);
         let new_h = (((image.height as f32) * uf).round() as u32).max(1);
         if new_w == image.width && new_h == image.height {
-            return image;
+            return None;
         }
         let f32buf: Vec<f32> = image.data.iter().map(|&v| to_f32(v)).collect();
         let src =
@@ -612,18 +643,18 @@ impl Pipeline {
             to = format!("{new_w}x{new_h}"),
             "pipeline: rescaled working image"
         );
-        ImageBuf::from_data(new_w, new_h, data)
+        Some(ImageBuf::from_data(new_w, new_h, data))
     }
 
-    /// Try the GPU-resident fast path. Builds all the per-stage data and
-    /// hands it to the backend's `try_run_film_chain`. The output is linear RGB
-    /// (clipped to [0,1]) — sRGB encoding is applied by `apply_post_scan`.
-    fn try_gpu_resident(
+    /// Build the per-stage data for the GPU-resident chain and hand it to
+    /// `run`. Returns `None`, without calling `run`, if the pipeline has no
+    /// RGB-to-film upsampler.
+    fn with_film_chain<R>(
         &self,
         image: &ImageBuf,
-        backend: &dyn ComputeBackend,
         color_ref: &crate::color_reference::ColorReference,
-    ) -> Option<ImageBuf> {
+        run: impl FnOnce(&FilmChainParams<'_>) -> R,
+    ) -> Option<R> {
         // Bake the exposure scale (auto-exposure × manual EV compensation)
         // into the front-pass matrix. Both upsamplers (hanatos and mallett)
         // are homogeneous in the input RGB, so scaling the matrix is
@@ -1155,7 +1186,7 @@ impl Pipeline {
             print_exposure_scale,
             output_cctf_encoding: self.params.io.output_cctf_encoding,
         };
-        backend.try_run_film_chain(&params)
+        Some(run(&params))
     }
 
     /// After the GPU fast path returns linear RGB, apply sRGB encoding + clip
