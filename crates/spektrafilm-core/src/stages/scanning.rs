@@ -376,7 +376,7 @@ pub fn scan(
             let g = px[1] as f64;
             let b = px[2] as f64;
             let r2 = m[0][0] * r + m[0][1] * g + m[0][2] * b;
-            let g2 = (m[1][0] * r + m[1][1] * g + m[1][2] * b) * 1.0002;
+            let g2 = m[1][0] * r + m[1][1] * g + m[1][2] * b;
             let b2 = m[2][0] * r + m[2][1] * g + m[2][2] * b;
             px[0] = spektrafilm_math::precision::srgb_encode(from_f64(r2).clamp(zero, one));
             px[1] = spektrafilm_math::precision::srgb_encode(from_f64(g2).clamp(zero, one));
