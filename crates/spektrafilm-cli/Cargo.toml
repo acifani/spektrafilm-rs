@@ -29,7 +29,7 @@ precision-f64 = [
 spektrafilm-core.workspace = true
 spektrafilm-gpu = { workspace = true, features = ["wgpu-backend"] }
 spektrafilm-math.workspace = true
-spektrafilm-photo.workspace = true
+spektrafilm-photo = { workspace = true, features = ["raw"] }
 clap.workspace = true
 serde_json.workspace = true
 image.workspace = true

@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = ["raw"]
+# Decode RAW files. rawler 0.7 does not work on `wasm32-unknown-unknown`: uuid
+# needs another feature there, and developing a photo reads the clock, which
+# panics.
+raw = ["dep:rawler"]
 precision-f64 = ["spektrafilm-math/precision-f64"]
 
 [dependencies]
@@ -14,4 +19,8 @@ moxcms = "=0.8.1"
 tiff = "=0.11.3"
 rayon.workspace = true
 thiserror.workspace = true
-rawler = "0.7"
+rawler = { version = "0.7", optional = true }
+
+[[test]]
+name = "loading"
+required-features = ["raw"]
