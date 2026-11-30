@@ -30,3 +30,7 @@ anyhow.workspace = true
 rayon.workspace = true
 clap = { workspace = true, optional = true }
 blake3 = "1.8"
+
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
