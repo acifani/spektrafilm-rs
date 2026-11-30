@@ -215,6 +215,7 @@ struct App {
     last_preview_ms: f32,
     last_worker_total_ms: f32,
     status: String,
+    photo_warning: Option<String>,
     /// Set when any control change should trigger a re-render. The
     /// next `update()` tick dispatches the render onto a worker
     /// thread so the UI stays responsive while the pipeline (up to
@@ -349,6 +350,7 @@ impl App {
             pan: egui::Vec2::ZERO,
             render_job: None,
             status: String::from("Load an image to start."),
+            photo_warning: None,
             dirty: false,
             #[cfg(target_os = "macos")]
             metal_colorspace_tagged: false,
@@ -368,6 +370,11 @@ impl App {
                     self.params.io.input_color_space = "sRGB".to_string();
                     self.params.io.input_cctf_decoding = false;
                 }
+                if photo.color_space == PhotoColorSpace::LinearProPhotoRgb {
+                    self.params.io.input_color_space = "ProPhoto RGB".to_string();
+                    self.params.io.input_cctf_decoding = false;
+                }
+                self.photo_warning = photo.warning;
                 let img = photo.image;
                 self.status = format!(
                     "Loaded {} × {} ({:.1} MP) in {:.0} ms",
@@ -1455,6 +1462,13 @@ impl App {
         ));
         ui.monospace(format!("backend: {}", self.backend.name()));
         ui.label(egui::RichText::new(&self.status).small());
+        if let Some(warning) = &self.photo_warning {
+            ui.label(
+                egui::RichText::new(warning)
+                    .small()
+                    .color(egui::Color32::YELLOW),
+            );
+        }
     }
 }
 
@@ -2227,6 +2241,7 @@ mod photo_loading_tests {
             last_preview_ms: 0.0,
             last_worker_total_ms: 0.0,
             status: String::new(),
+            photo_warning: None,
             dirty: false,
             pending_dirty: false,
             dirty_since: None,
@@ -2264,6 +2279,39 @@ mod photo_loading_tests {
     impl Drop for Fixtures {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn tiff_profiles_set_color_and_keep_warnings_visible() {
+        use image::ImageEncoder;
+        let fixtures = Fixtures::new();
+        let path = fixtures.0.join("profile.tif");
+        let mut app = app();
+        for (profile, warn, expected) in [
+            (
+                Some(moxcms::ColorProfile::new_srgb().encode().unwrap()),
+                false,
+                0.21586,
+            ),
+            (Some(vec![1, 2, 3]), true, 128.0 / 255.0),
+            (None, false, 128.0 / 255.0),
+        ] {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = image::codecs::tiff::TiffEncoder::new(std::io::BufWriter::new(file));
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile).unwrap();
+            }
+            encoder
+                .write_image(&[128, 128, 128], 1, 1, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            app.params.io.input_color_space = "sRGB".to_string();
+            app.load_image_from_path(&path);
+            assert_eq!(app.params.io.input_color_space, "ProPhoto RGB");
+            assert_eq!(app.photo_warning.is_some(), warn);
+            assert!((app.image.as_ref().unwrap().data[0] as f64 - expected).abs() < 0.002);
+            app.status = "Preview rendered".into();
+            assert_eq!(app.photo_warning.is_some(), warn);
         }
     }
 

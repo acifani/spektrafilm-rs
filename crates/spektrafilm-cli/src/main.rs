@@ -7,7 +7,7 @@ use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_core::pipeline::Pipeline;
 use spektrafilm_core::profile;
 use spektrafilm_math::image::ImageBuf;
-use spektrafilm_photo::{PhotoColorSpace, PhotoFormat, decode_photo_file};
+use spektrafilm_photo::{DecodedPhoto, PhotoColorSpace, PhotoFormat, decode_photo_file};
 
 #[derive(Parser)]
 #[command(
@@ -182,19 +182,9 @@ fn cmd_process(
     params.io.scan_film = scan_film;
 
     let t = Instant::now();
-    let extension = input.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    let format = PhotoFormat::from_extension(extension);
-    if matches!(format, PhotoFormat::OtherRaster(_)) {
-        bail!("unsupported image format: .{extension} (supported: TIFF, PNG, RAW)");
-    }
-    let file = std::fs::File::open(input)
-        .with_context(|| format!("opening image: {}", input.display()))?;
-    let photo = decode_photo_file(file, format)
-        .with_context(|| format!("decoding image: {}", input.display()))?;
-    if photo.color_space == PhotoColorSpace::LinearSrgb {
-        params.io.input_color_space = "sRGB".to_string();
-        params.io.input_cctf_decoding = false;
-    }
+    let (photo, format) = load_photo(input, &mut params)?;
+    let fallback_uses_srgb =
+        format == PhotoFormat::Png && photo.color_space == PhotoColorSpace::LinearSrgb;
     let image = photo.image;
     eprintln!(
         "Image loaded: {}x{} ({} MP), {} ms",
@@ -218,7 +208,7 @@ fn cmd_process(
             {
                 let mut p = RuntimeParams::default();
                 p.io.scan_film = scan_film;
-                if format == PhotoFormat::Png {
+                if fallback_uses_srgb {
                     p.io.input_color_space = "sRGB".to_string();
                 }
                 p
@@ -460,4 +450,72 @@ fn save_png(img: &ImageBuf, path: &Path) -> Result<()> {
     buf.save(path)
         .with_context(|| format!("saving PNG: {}", path.display()))?;
     Ok(())
+}
+
+fn load_photo(input: &Path, params: &mut RuntimeParams) -> Result<(DecodedPhoto, PhotoFormat)> {
+    let extension = input.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    let format = PhotoFormat::from_extension(extension);
+    if matches!(format, PhotoFormat::OtherRaster(_)) {
+        bail!("unsupported image format: .{extension} (supported: TIFF, PNG, RAW)");
+    }
+    let file = std::fs::File::open(input)
+        .with_context(|| format!("opening image: {}", input.display()))?;
+    let photo = decode_photo_file(file, format)
+        .with_context(|| format!("decoding image: {}", input.display()))?;
+    if let Some(warning) = &photo.warning {
+        eprintln!("Warning: {warning}");
+    }
+    match photo.color_space {
+        PhotoColorSpace::LinearSrgb => {
+            params.io.input_color_space = "sRGB".to_string();
+            params.io.input_cctf_decoding = false;
+        }
+        PhotoColorSpace::LinearProPhotoRgb => {
+            params.io.input_color_space = "ProPhoto RGB".to_string();
+            params.io.input_cctf_decoding = false;
+        }
+        PhotoColorSpace::Unspecified => {}
+    }
+    Ok((photo, format))
+}
+
+#[cfg(test)]
+mod photo_loading_tests {
+    use super::*;
+    use image::ImageEncoder;
+
+    #[test]
+    fn tiff_profiles_set_color_and_report_fallback() {
+        let path = std::env::temp_dir().join(format!(
+            "spektrafilm-cli-profile-{}.tif",
+            std::process::id()
+        ));
+        for (profile, warn, expected) in [
+            (
+                Some(moxcms::ColorProfile::new_srgb().encode().unwrap()),
+                false,
+                0.21586,
+            ),
+            (Some(vec![1, 2, 3]), true, 128.0 / 255.0),
+            (None, false, 128.0 / 255.0),
+        ] {
+            let file = std::fs::File::create(&path).unwrap();
+            let mut encoder = image::codecs::tiff::TiffEncoder::new(std::io::BufWriter::new(file));
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile).unwrap();
+            }
+            encoder
+                .write_image(&[128, 128, 128], 1, 1, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            let mut params = RuntimeParams::default();
+            params.io.input_color_space = "sRGB".into();
+            params.io.input_cctf_decoding = true;
+            let (photo, _) = load_photo(&path, &mut params).unwrap();
+            assert_eq!(params.io.input_color_space, "ProPhoto RGB");
+            assert!(!params.io.input_cctf_decoding);
+            assert_eq!(photo.warning.is_some(), warn);
+            assert!((photo.image.data[0] as f64 - expected).abs() < 0.002);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }

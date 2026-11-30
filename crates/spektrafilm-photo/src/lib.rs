@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
+use moxcms::{DataColorSpace, Layout, TransformF32Executor};
 use rawler::decoders::RawDecodeParams;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rawler::rawsource::RawSource;
@@ -43,6 +44,7 @@ pub enum PhotoColorSpace {
     LinearSrgb,
     /// The decoder leaves the samples as read. The caller chooses how to interpret them.
     Unspecified,
+    LinearProPhotoRgb,
 }
 
 pub struct DecodedPhoto {
@@ -50,6 +52,7 @@ pub struct DecodedPhoto {
     pub color_space: PhotoColorSpace,
     /// The transform declared by the file, or no transform if none can be read.
     pub orientation: Orientation,
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -137,7 +140,7 @@ fn decode_with_budget(
     let decode_budget = budget_bytes
         .checked_sub(bytes.capacity() as u64)
         .ok_or(PhotoLoadError::EncodedPhotoTooLarge { budget_bytes })?;
-    let (codec, color_space) = match format {
+    let (codec, mut color_space) = match format {
         PhotoFormat::Raw => return decode_raw(bytes),
         PhotoFormat::Png => (Some(ImageFormat::Png), PhotoColorSpace::LinearSrgb),
         PhotoFormat::Tiff => (Some(ImageFormat::Tiff), PhotoColorSpace::Unspecified),
@@ -154,7 +157,7 @@ fn decode_with_budget(
     // PNG needs its internal limit before the decoder is constructed.
     let mut limits = Limits::default();
     limits.max_alloc = Some(decode_budget);
-    let mut reader = ImageReader::new(Cursor::new(bytes));
+    let mut reader = ImageReader::new(Cursor::new(bytes.as_slice()));
     reader.limits(limits);
     if let Some(codec) = codec {
         reader.set_format(codec);
@@ -164,9 +167,10 @@ fn decode_with_budget(
         .map_err(PhotoLoadError::DetectRaster)?;
     let is_tiff = reader.format() == Some(ImageFormat::Tiff);
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    let decoded_bytes = decoder.total_bytes();
     if !raster_buffers_fit(
         decoder.dimensions(),
-        decoder.total_bytes(),
+        decoded_bytes,
         decode_budget,
         budget_bytes,
         is_tiff,
@@ -176,30 +180,156 @@ fn decode_with_budget(
     if is_tiff {
         // The image decoder accounts for its internal TIFF buffer, but the caller also allocates its output.
         let mut tiff_limits = Limits::default();
-        tiff_limits.max_alloc = Some(decode_budget - decoder.total_bytes());
+        tiff_limits.max_alloc = Some(decode_budget - decoded_bytes);
         decoder.set_limits(tiff_limits).map_err(decode_error)?;
     }
+    let color_type = decoder.color_type();
+    let original_color_type = decoder.original_color_type();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let rgb = DynamicImage::from_decoder(decoder)
-        .map_err(decode_error)?
-        .into_rgb32f();
+    let decoded = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    let profile = if is_tiff {
+        tiff_profile(&bytes, decode_budget - decoded_bytes)
+    } else {
+        Ok(None)
+    };
+    drop(bytes);
+    let (transform, mut warning) = tiff_color_transform(profile, color_type, original_color_type);
+    let rgb = decoded.into_rgb32f();
     let (width, height) = rgb.dimensions();
-    let samples = rgb.into_raw().into_par_iter();
+    let samples = rgb.into_raw();
+    if is_tiff {
+        color_space = PhotoColorSpace::LinearProPhotoRgb;
+    }
     let mut data = Vec::new();
     data.try_reserve_exact(samples.len())
         .map_err(PhotoLoadError::AllocateSamples)?;
     data.resize(samples.len(), Scalar::default());
-    data.par_iter_mut().zip(samples).for_each(|(out, v)| {
-        *out = match color_space {
-            PhotoColorSpace::LinearSrgb => srgb_decode(from_f32(v)),
-            PhotoColorSpace::Unspecified => from_f32(v),
-        };
-    });
+    data.par_iter_mut()
+        .zip(samples.par_iter().copied())
+        .for_each(|(out, v)| {
+            *out = match color_space {
+                PhotoColorSpace::LinearSrgb => srgb_decode(from_f32(v)),
+                PhotoColorSpace::Unspecified | PhotoColorSpace::LinearProPhotoRgb => from_f32(v),
+            };
+        });
+    if let Some((transform, layout)) = transform {
+        let mut converted = [0.0f32; 3072];
+        let mut grayscale = [0.0f32; 1024];
+        for (source, dest) in samples.chunks(3072).zip(data.chunks_mut(3072)) {
+            let source = if layout == Layout::Gray {
+                let gray = &mut grayscale[..source.len() / 3];
+                for (out, pixel) in gray.iter_mut().zip(source.chunks_exact(3)) {
+                    *out = pixel[0];
+                }
+                gray
+            } else {
+                source
+            };
+            if let Err(error) = transform.transform(source, &mut converted[..dest.len()]) {
+                warning = Some(format!(
+                    "TIFF color profile could not be used ({error}); assuming linear ProPhoto RGB"
+                ));
+                break;
+            }
+            dest.iter_mut()
+                .zip(&converted)
+                .for_each(|(out, &v)| *out = from_f32(v));
+        }
+        if warning.is_some() {
+            data.iter_mut()
+                .zip(&samples)
+                .for_each(|(out, &v)| *out = from_f32(v));
+        }
+    }
     Ok(DecodedPhoto {
         image: ImageBuf::from_data(width, height, data),
         color_space,
         orientation,
+        warning,
     })
+}
+
+fn tiff_profile(bytes: &[u8], budget: u64) -> Result<Option<Vec<u8>>, String> {
+    use tiff::tags::{Tag, Type};
+
+    let mut decoder =
+        tiff::decoder::Decoder::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    let mut ifd = decoder.image_ifd();
+    let Some(entry) = ifd.find_entry(Tag::IccProfile) else {
+        return Ok(None);
+    };
+    if !matches!(entry.field_type(), Type::BYTE | Type::UNDEFINED) {
+        return Err("unsupported ICC profile field type".into());
+    }
+    let count = entry.count();
+    if count > budget.min(isize::MAX as u64).min(bytes.len() as u64) {
+        return Err("ICC profile exceeds the available input or memory budget".into());
+    }
+    let count = usize::try_from(count).map_err(|error| error.to_string())?;
+    let mut profile = Vec::new();
+    profile
+        .try_reserve_exact(count)
+        .map_err(|error| error.to_string())?;
+    profile.resize(count, 0);
+    match ifd.find_tag_bytes(Tag::IccProfile, &mut profile, 0) {
+        Ok(Some(read)) if read == count => Ok(Some(profile)),
+        Ok(_) => Err("incomplete ICC profile".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn tiff_color_transform(
+    profile: Result<Option<Vec<u8>>, String>,
+    color_type: image::ColorType,
+    original_color_type: image::ExtendedColorType,
+) -> (Option<(Arc<TransformF32Executor>, Layout)>, Option<String>) {
+    let mut warning = None;
+    let transform = match profile {
+        Ok(Some(bytes)) => {
+            let result = (|| {
+                let source =
+                    moxcms::ColorProfile::new_from_slice(&bytes).map_err(|e| e.to_string())?;
+                let layout = match (source.color_space, color_type.channel_count()) {
+                    (DataColorSpace::Gray, 1 | 2) => Layout::Gray,
+                    (DataColorSpace::Rgb, 3 | 4)
+                        if !matches!(
+                            original_color_type,
+                            image::ExtendedColorType::Cmyk8 | image::ExtendedColorType::Cmyk16
+                        ) =>
+                    {
+                        Layout::Rgb
+                    }
+                    _ => return Err("unsupported TIFF color layout or color profile".into()),
+                };
+                let mut target = moxcms::ColorProfile::new_pro_photo_rgb();
+                let linear = moxcms::curve_from_gamma(1.0);
+                target.red_trc = Some(linear.clone());
+                target.green_trc = Some(linear.clone());
+                target.blue_trc = Some(linear);
+                source
+                    .create_transform_f32(layout, &target, Layout::Rgb, Default::default())
+                    .map(|transform| (transform, layout))
+                    .map_err(|e| e.to_string())
+            })();
+            match result {
+                Ok(transform) => Some(transform),
+                Err(error) => {
+                    warning = Some(format!(
+                        "TIFF color profile could not be used ({error}); assuming linear ProPhoto RGB"
+                    ));
+                    None
+                }
+            }
+        }
+        Err(error) => {
+            warning = Some(format!(
+                "TIFF color profile could not be read ({error}); assuming linear ProPhoto RGB"
+            ));
+            None
+        }
+        Ok(None) => None,
+    };
+    (transform, warning)
 }
 
 fn raster_buffers_fit(
@@ -257,6 +387,7 @@ fn decode_raw(bytes: Vec<u8>) -> Result<DecodedPhoto, PhotoLoadError> {
         image: developed_image(pixels)?,
         color_space: PhotoColorSpace::LinearSrgb,
         orientation,
+        warning: None,
     })
 }
 
@@ -307,6 +438,102 @@ fn developed_image(pixels: Intermediate) -> Result<ImageBuf, PhotoLoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tiff_with_profile(profile: Option<Vec<u8>>, pixel: [u8; 3]) -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut bytes = Cursor::new(Vec::new());
+        let mut encoder = image::codecs::tiff::TiffEncoder::new(&mut bytes);
+        if let Some(profile) = profile {
+            encoder.set_icc_profile(profile).unwrap();
+        }
+        encoder
+            .write_image(&pixel, 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn tiff_color_profiles_and_fallback() {
+        let absent =
+            decode_photo(tiff_with_profile(None, [128, 128, 128]), PhotoFormat::Tiff).unwrap();
+        assert_eq!(absent.color_space, PhotoColorSpace::LinearProPhotoRgb);
+        assert!(absent.warning.is_none());
+        assert!((absent.image.data[0] as f64 - 128.0 / 255.0).abs() < 0.00001);
+        let invalid = decode_photo(
+            tiff_with_profile(Some(vec![1, 2, 3]), [128, 128, 128]),
+            PhotoFormat::Tiff,
+        )
+        .unwrap();
+        assert!(invalid.warning.is_some());
+        assert_eq!(invalid.image.data, absent.image.data);
+        let srgb = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let converted = decode_photo(
+            tiff_with_profile(Some(srgb), [128, 128, 128]),
+            PhotoFormat::Tiff,
+        )
+        .unwrap();
+        assert!(converted.warning.is_none());
+        for value in converted.image.data {
+            assert!((value as f64 - 0.21586).abs() < 0.002, "{value}");
+        }
+    }
+
+    #[test]
+    fn tiff_srgb_profile_converts_non_neutral_pixel() {
+        let profile = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let photo = decode_photo(
+            tiff_with_profile(Some(profile), [64, 128, 192]),
+            PhotoFormat::Tiff,
+        )
+        .unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        for (actual, expected) in photo.image.data.iter().zip([0.172491, 0.208435, 0.482455]) {
+            assert!(
+                (*actual as f64 - expected).abs() < 0.002,
+                "{actual} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiff_with_unreadable_profile_metadata_uses_prophoto_and_warns() {
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = tiff::encoder::TiffEncoder::new(&mut encoded).unwrap();
+        let mut image = encoder
+            .new_image::<tiff::encoder::colortype::RGB8>(1, 1)
+            .unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::IccProfile, &[1u16, 2, 3][..])
+            .unwrap();
+        image.write_data(&[128; 3]).unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert_eq!(photo.color_space, PhotoColorSpace::LinearProPhotoRgb);
+        assert!(photo.warning.unwrap().contains("field type"));
+        assert!((photo.image.data[0] as f64 - 128.0 / 255.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn gray_tiff_profile_linearizes_gray_samples() {
+        use image::ImageEncoder;
+
+        let mut encoded = Cursor::new(Vec::new());
+        let mut encoder = image::codecs::tiff::TiffEncoder::new(&mut encoded);
+        let profile = moxcms::ColorProfile::new_gray_with_gamma(2.0)
+            .encode()
+            .unwrap();
+        encoder.set_icc_profile(profile).unwrap();
+        encoder
+            .write_image(&[128], 1, 1, image::ExtendedColorType::L8)
+            .unwrap();
+
+        let photo = decode_photo(encoded.into_inner(), PhotoFormat::Tiff).unwrap();
+        assert!(photo.warning.is_none(), "{:?}", photo.warning);
+        for value in photo.image.data {
+            assert!((value as f64 - (128.0f64 / 255.0).powi(2)).abs() < 0.002);
+        }
+    }
 
     #[test]
     fn rejects_native_raw_over_the_encoded_budget() {
