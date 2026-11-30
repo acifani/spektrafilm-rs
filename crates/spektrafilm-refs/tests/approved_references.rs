@@ -22,13 +22,8 @@ fn repo_root() -> PathBuf {
 
 #[test]
 fn approved_references_match_the_small_cases() -> Result<()> {
-    let reference_dir = repo_root().join("references");
-    if !reference_dir.join("manifest.json").exists() {
-        println!("no approved reference set committed; nothing to check");
-        return Ok(());
-    }
     let report = check_approved_set(
-        &reference_dir,
+        &repo_root().join("references"),
         &repo_root().join("data"),
         &case::all_cases(),
     )?;

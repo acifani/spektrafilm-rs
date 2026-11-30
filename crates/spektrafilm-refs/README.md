@@ -19,10 +19,11 @@ cargo run --locked -p spektrafilm-refs --features precision-f64 -- \
   render --out ../spektrafilm-references --data-dir data
 ```
 
-The recipe and the checks both use the dev build profile. `render` refuses an output directory inside the repository. The manifest records
-the git commit and dirty flag, rustc, platform (`OS-ARCH`), build profile, thread
-count, the full runtime params and effective seeds for every case, and a blake3
-hash of every file.
+The recipe and the checks both use the dev build profile. `render` refuses an
+output directory inside the repository. The manifest records the git commit and
+dirty flag, rustc, platform (`OS-ARCH`), build profile, thread count, the full
+runtime params and effective seeds for every case, and a blake3 hash of every
+file.
 
 A generated set is provisional: the manifest records `provisional: true` and
 `approved: false`. Provisional sets stay outside the repository. To approve a
@@ -49,10 +50,9 @@ Pixel cases must match exactly at 8 bits and within 1 level out of 65,535 at 16
 bits, using the rounding of the native 16-bit TIFF export. Random effects use
 statistical limits instead.
 
-It does not need or render the photo-sized files. Without
-`references/manifest.json`, there is no approved set to check. A second test
-always runs. It checks that the comparison passes on a small temporary set, and
-fails after one color channel changes.
+It does not need or render the photo-sized files. A second test checks that the
+comparison passes on a small temporary set, and fails after one color channel
+changes.
 
 ## Checking photo-sized files
 
@@ -76,10 +76,20 @@ platforms. `--platform-step-allowance` does not apply to hashes.
 
 ## Platform rule
 
-A reference is byte-exact on the platform that generated it. Floating-point
-results can differ between operating systems and CPU architectures. When the
-manifest platform differs from the current one, the `check` command can allow
-extra pixel steps:
+The committed set was made on Linux x86_64. CI checks its small cases there on
+every pull request that changes more than docs. After the merge, it also checks
+them on Windows x86_64 and macOS arm64. All three use the same limits: pixel
+cases match exactly at 8 bits and within 1 level at 16 bits, with no platform
+allowance.
+
+When the set was made, two Linux renders of every case were byte-identical. On
+Windows and macOS, the small pixel cases differed from the set by at most
+4.5e-15, with no difference at 8 or 16 bits. The photo-sized cases were
+rendered only on Linux.
+
+Floating-point results can differ between operating systems and CPU
+architectures. When the manifest platform differs from the current one, the
+`check` command can allow extra pixel steps:
 
 ```bash
 cargo run --locked -p spektrafilm-refs --features precision-f64 -- \
