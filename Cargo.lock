@@ -3769,6 +3769,7 @@ version = "0.1.2"
 dependencies = [
  "image",
  "libm",
+ "pollster",
  "rayon",
  "serde",
  "serde_json",

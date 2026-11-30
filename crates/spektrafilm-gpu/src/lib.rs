@@ -2,6 +2,8 @@ pub mod cpu_backend;
 #[cfg(feature = "cuda-backend")]
 pub mod cuda_backend;
 #[cfg(feature = "wgpu-backend")]
+mod gpu_device;
+#[cfg(feature = "wgpu-backend")]
 pub mod wgpu_backend;
 
 use spektrafilm_math::image::ImageBuf;
@@ -401,6 +403,10 @@ pub struct Lut3D {
 ///
 /// Honors `SPEKTRAFILM_BACKEND=cpu|cuda|wgpu` when the requested backend is compiled in.
 /// Useful for benchmarking and for f64 mode where the GPU shaders truncate to f32.
+///
+/// WebAssembly builds leave this out. It can fall back to the CPU, and it
+/// blocks while the GPU starts. There, use `WgpuBackend::request`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn select_backend() -> Box<dyn ComputeBackend> {
     let requested = std::env::var("SPEKTRAFILM_BACKEND")
         .ok()
