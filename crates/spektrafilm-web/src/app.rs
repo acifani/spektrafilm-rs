@@ -196,8 +196,36 @@ impl App {
             }
             (Some(Err(error)), _) => FilmState::Failed(error),
             (None, FilmState::Preparing { files, load_ms }) => {
+                let copies: Vec<film::Files> = (0..5).map(|_| files.clone()).collect();
                 let start = now_ms();
-                match Film::new(files, &self.params) {
+                let first = Film::new(files, &self.params);
+                let mut text = format!("TIMING first {:.2}; full", now_ms() - start);
+                if let Ok(film) = &first {
+                    let mut params = self.params.clone();
+                    for (i, files) in copies.into_iter().enumerate() {
+                        params.camera.exposure_compensation_ev = i as f32 - 1.5;
+                        let start = now_ms();
+                        let full = Film::new(files, &params).map(|film| film.pipeline);
+                        text += &format!(" {:.2}", now_ms() - start);
+                        drop(full);
+                    }
+                    let mut pipeline = film.pipeline.clone();
+                    text += "; update";
+                    for i in 0..10 {
+                        let start = now_ms();
+                        pipeline.set_exposure_compensation(i as f32 * 0.3 - 1.4);
+                        text += &format!(" {:.3}", now_ms() - start);
+                    }
+                    let start = now_ms();
+                    let copy = pipeline.clone();
+                    text += &format!(
+                        "; clone {:.2} {}",
+                        now_ms() - start,
+                        copy.print_exposure_factor()
+                    );
+                }
+                element("message").set_text_content(Some(&text));
+                match first {
                     Ok(film) => FilmState::Ready {
                         film: Box::new(film),
                         load_ms,
