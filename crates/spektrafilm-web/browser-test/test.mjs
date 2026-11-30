@@ -14,12 +14,20 @@ import { PNG } from "pngjs";
 
 import { dataFiles, serve, siteDirectory } from "../web.mjs";
 
-const PATCH = 128;
+// The photo colors, and the film colors that the CPU engine makes from them. A
+// test in src/film.rs checks this file.
+const COLORS = JSON.parse(readFileSync(new URL("film-colors.json", import.meta.url)));
+const PATCH = COLORS.patch;
+// How far the average color of a patch on screen may be from the CPU engine's,
+// in 8-bit steps. The CPU engine's average is not rounded, but the screen is.
+// Rounding can move it by up to half a step. Grain and glare average out. The
+// rest is the difference between the f32 GPU and the CPU engine.
+const FILM_LIMIT = 1;
 const ERROR_FILL = [110, 24, 24];
 // Four sRGB colors per file, in reading order. The two files share no color, so
 // a preview left over from the other file cannot pass.
-const PNG_COLORS = [[200, 40, 60], [30, 160, 90], [64, 128, 192], [128, 128, 128]];
-const TIFF_COLORS = [[180, 90, 50], [70, 150, 110], [90, 80, 170], [118, 118, 118]];
+const PNG_COLORS = COLORS.png.input;
+const TIFF_COLORS = COLORS.tiff.input;
 
 const screenshots = fileURLToPath(new URL("../../../target/web/screenshots", import.meta.url));
 mkdirSync(screenshots, { recursive: true });
@@ -79,14 +87,14 @@ async function screenshot(page, name) {
   return PNG.sync.read(await page.screenshot({ path: join(screenshots, `${name}.png`) }));
 }
 
-// How many pixels are within 1 step of `color`, their center, and the actual
+// How many pixels are within `limit` steps of `color`, their center, and the actual
 // color at that center.
-function find(image, color) {
+function find(image, color, limit = 1) {
   let count = 0;
   let x = 0;
   let y = 0;
   for (let i = 0; i < image.width * image.height; i++) {
-    if (color.every((value, c) => Math.abs(image.data[i * 4 + c] - value) <= 1)) {
+    if (color.every((value, c) => Math.abs(image.data[i * 4 + c] - value) <= limit)) {
       count++;
       x += i % image.width;
       y += Math.floor(i / image.width);
@@ -140,6 +148,106 @@ async function expectColors(page, name, colors, filmError = false) {
       }
     }
   }
+}
+
+// Where the photo is on screen. Film colors can have grain.
+function findPhoto(image, expected) {
+  const { count, x, y } = find(image, expected[0], 5);
+  return count > (PATCH * PATCH) / 2 ? { left: x - PATCH / 2, top: y - PATCH / 2 } : null;
+}
+
+// The average color of each patch, without a quarter of it on each side, where
+// colors can mix. The CPU engine's colors in COLORS use the same area.
+function averages(image, { left, top }) {
+  return [0, 1, 2, 3].map((i) => {
+    const sum = [0, 0, 0];
+    let count = 0;
+    for (let y = PATCH / 4; y < PATCH - PATCH / 4; y++) {
+      for (let x = PATCH / 4; x < PATCH - PATCH / 4; x++) {
+        const row = top + Math.floor(i / 2) * PATCH + y;
+        const start = (row * image.width + left + (i % 2) * PATCH + x) * 4;
+        for (let c = 0; c < 3; c++) sum[c] += image.data[start + c];
+        count++;
+      }
+    }
+    return sum.map((value) => value / count);
+  });
+}
+
+function largestDifference(a, b) {
+  return Math.max(...a.flatMap((color, i) => color.map((value, c) => Math.abs(value - b[i][c]))));
+}
+
+// Wait for the film picture at `ev`, and check it against the CPU engine. At
+// 0 EV, this can also find out where the photo is.
+async function expectFilm(page, name, colors, ev, place) {
+  const status = await filmStatus(page, `Picture at ${ev < 0 ? "" : "+"}${ev}.0 EV`);
+  const expected = colors.film[ev];
+  let image;
+  let actual;
+  let difference = Infinity;
+  for (let attempt = 0; attempt < 20 && difference > FILM_LIMIT; attempt++) {
+    if (attempt) await page.waitForTimeout(250);
+    image = await screenshot(page, name);
+    const found = place ?? findPhoto(image, expected);
+    if (!found) continue;
+    actual = averages(image, found);
+    difference = largestDifference(actual, expected);
+    if (difference <= FILM_LIMIT) place = found;
+  }
+  const round = (values) => JSON.stringify(values?.map((color) => color.map((v) => +v.toFixed(2))));
+  console.log(`${name}: expected ${round(expected)}, screen ${round(actual)}, ${status}`);
+  assert.ok(difference <= FILM_LIMIT, `the film colors are off by ${difference} steps`);
+  assert.equal(find(image, ERROR_FILL).count, 0, "an error is on screen");
+  console.log(`${name}: largest difference ${difference.toFixed(2)} steps`);
+  return { image, place, actual };
+}
+
+// The exposure slider is 300 pixels wide, and each end has room for half of its
+// handle.
+const SLIDER = { x: 158, y: 35, perEv: 28.5 };
+const RESET = { x: 490, y: 35 };
+
+// Click on the slider, as a person does.
+async function setExposure(page, ev) {
+  await page.mouse.click(SLIDER.x + ev * SLIDER.perEv, SLIDER.y);
+}
+
+// Runs before the page. It records every way to read from the GPU, keeps the
+// page's device, and counts how many times the page waits for the GPU at once.
+function watchGpu() {
+  if (!globalThis.GPUDevice) return;
+  const watch = { readbacks: [], renders: 0, running: 0, mostRunning: 0, device: null };
+  globalThis.gpuWatch = watch;
+  const wrap = (type, name, before) => {
+    const original = type.prototype[name];
+    type.prototype[name] = function (...args) {
+      before(...args);
+      return original.apply(this, args);
+    };
+  };
+  wrap(GPUBuffer, "mapAsync", (mode) => {
+    if (mode & GPUMapMode.READ) watch.readbacks.push("mapAsync");
+  });
+  wrap(GPUDevice, "createBuffer", ({ usage }) => {
+    if (usage & GPUBufferUsage.MAP_READ) watch.readbacks.push("createBuffer");
+  });
+  wrap(GPUCommandEncoder, "copyTextureToBuffer", () => {
+    watch.readbacks.push("copyTextureToBuffer");
+  });
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = async function (...args) {
+    watch.device = await requestDevice.apply(this, args);
+    return watch.device;
+  };
+  const workDone = GPUQueue.prototype.onSubmittedWorkDone;
+  GPUQueue.prototype.onSubmittedWorkDone = async function () {
+    watch.renders++;
+    watch.running++;
+    watch.mostRunning = Math.max(watch.mostRunning, watch.running);
+    await workDone.call(this);
+    watch.running--;
+  };
 }
 
 // Wait until the film has loaded or failed, and return what the page says.
@@ -257,7 +365,7 @@ async function expectMessage(server, name, text, { host, prepare, check, allowed
 }
 
 // Check that a film data file that cannot be used is named in the error, and
-// that a photo still opens with its plain preview.
+// that photos still open, without the film look.
 async function expectFilmError(name, server, file, reason, { fail, allowedErrors = [] } = {}) {
   const origin = address(server);
   const { context, page, requests, errors } = await openContext();
@@ -271,6 +379,8 @@ async function expectFilmError(name, server, file, reason, { fail, allowedErrors
   const requestsAtStart = requests.length;
   await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
   await expectColors(page, name, PNG_COLORS, true);
+  await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
+  await expectColors(page, `${name}-tiff`, TIFF_COLORS, true);
   assert.deepEqual(requests.slice(requestsAtStart), [], "opening a photo made a request");
   assert.deepEqual(outsideRequests(requests, origin), []);
   assert.equal(errors.length, allowedErrors.length, errors.join("\n"));
@@ -323,6 +433,26 @@ try {
     },
   });
 
+  await expectMessage(software, "gpu-too-limited", "needs max_storage_buffer_binding_size", {
+    prepare: () => {
+      Object.defineProperty(GPUSupportedLimits.prototype, "maxStorageBufferBindingSize", {
+        get: () => 65536,
+      });
+    },
+  });
+
+  // Check that a readback would be noticed.
+  const readback = await openContext(watchGpu);
+  await readback.page.goto(address(normal));
+  const noticed = await readback.page.evaluate(async () => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice();
+    const usage = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+    await device.createBuffer({ size: 4, usage }).mapAsync(GPUMapMode.READ);
+    return gpuWatch.readbacks;
+  });
+  assert.deepEqual(noticed, ["createBuffer", "mapAsync"]);
+  await readback.context.close();
+
   // Check that a request to another site would be noticed.
   const control = await openContext();
   await control.page.setContent('<img src="http://other-site.test/image.png">');
@@ -330,7 +460,7 @@ try {
   await control.context.close();
 
   const origin = address(software);
-  const { context, page, requests, errors } = await openContext();
+  const { context, page, requests, errors } = await openContext(watchGpu);
   await page.goto(origin);
   await page.getByText("Loading the editor").waitFor({ state: "hidden" });
   await page.locator("#status", { hasText: "Open a PNG or TIFF photo" }).waitFor({ state: "attached" });
@@ -346,27 +476,101 @@ try {
   assert.ok(requestsAtStart > 0);
 
   await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
-  await expectColors(page, "png", PNG_COLORS);
+  const first = await expectFilm(page, "film-png", COLORS.png, 0);
+  const { place } = first;
+
+  for (const ev of [1, -1]) {
+    await setExposure(page, ev);
+    await expectFilm(page, `film-png-${ev}`, COLORS.png, ev, place);
+  }
+
+  // Drag to the right end, and past it. Then, in the same drag, move quickly
+  // between the ends, and stop at the left one.
+  await page.mouse.move(SLIDER.x - SLIDER.perEv, SLIDER.y);
+  await page.mouse.down();
+  await page.mouse.move(SLIDER.x + 200, SLIDER.y, { steps: 10 });
+  const bright = await expectFilm(page, "film-png-5", COLORS.png, 5, place);
+  const rendersBefore = await page.evaluate(() => gpuWatch.renders);
+  for (let i = 0; i < 5; i++) {
+    await page.mouse.move(SLIDER.x + 100, SLIDER.y, { steps: 5 });
+    await page.mouse.move(SLIDER.x - 200, SLIDER.y, { steps: 5 });
+  }
+  await page.mouse.up();
+  const dark = await expectFilm(page, "film-png--5", COLORS.png, -5, place);
+  await page.waitForTimeout(1000);
+  // An older picture must not appear later.
+  await expectFilm(page, "film-png--5-later", COLORS.png, -5, place);
+  const mean = ({ actual }) => actual.flat().reduce((sum, value) => sum + value) / 12;
+  console.log(`Mean color: ${mean(dark)} at -5 EV, ${mean(first)} at 0, ${mean(bright)} at +5`);
+  for (const [a, b] of [[first, bright], [first, dark]]) {
+    const actual = Math.sign(mean(b) - mean(a));
+    const film = COLORS.png.film;
+    const engine = (picture) => film[picture === bright ? 5 : picture === dark ? -5 : 0].flat();
+    const total = (values) => values.reduce((sum, value) => sum + value);
+    assert.equal(actual, Math.sign(total(engine(b)) - total(engine(a))), "wrong direction");
+  }
+
+  await page.mouse.click(RESET.x, RESET.y);
+  const reset = await expectFilm(page, "film-png-reset", COLORS.png, 0, place);
+  for (let y = place.top; y < place.top + 2 * PATCH; y++) {
+    const start = (y * first.image.width + place.left) * 4;
+    const row = ({ image }) => image.data.subarray(start, start + 2 * PATCH * 4);
+    assert.ok(row(reset).equals(row(first)), "the picture after a reset is different");
+  }
+  const { renders, mostRunning } = await page.evaluate(() => gpuWatch);
+  console.log(`${renders - rendersBefore} pictures after the quick drag began`);
+  assert.equal(mostRunning, 1, "more than one picture was being rendered");
+
   await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
-  await expectColors(page, "tiff", TIFF_COLORS);
+  await expectFilm(page, "film-tiff", COLORS.tiff, 0);
 
   const damaged = pngPhoto.subarray(0, pngPhoto.length / 2);
   console.log(await openFile(page, "damaged.png", damaged, "Could not open damaged.png"));
   let shown = false;
   for (let attempt = 0; attempt < 20 && !shown; attempt++) {
     const image = await screenshot(page, "damaged");
-    const photo = PNG_COLORS.concat(TIFF_COLORS).some((color) => find(image, color).count > PATCH);
+    const film = COLORS.png.film[0].concat(COLORS.tiff.film[0]);
+    const colors = PNG_COLORS.concat(TIFF_COLORS, film);
+    const photo = colors.some((color) => find(image, color).count > PATCH);
     shown = find(image, ERROR_FILL).count > 1000 && !photo;
     if (!shown) await page.waitForTimeout(250);
   }
   assert.ok(shown, "the error is not on screen, or an old photo still is");
   await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
-  await expectColors(page, "png-after-error", PNG_COLORS);
+  await expectFilm(page, "film-png-after-error", COLORS.png, 0);
 
   console.log(await openFile(page, "photo.dng", tiffPhoto, "RAW photos are not supported yet"));
   const badProfile = tiff(2 * PATCH, 2 * PATCH, proPhotoPatches, Buffer.from("not a profile."));
   console.log(await openFile(page, "profile.tif", badProfile, "color profile could not be used"));
-  await expectColors(page, "tiff-warning", TIFF_COLORS);
+  await filmStatus(page, "Picture at +0.0 EV");
+  // The warning is above the photo, so the photo is lower.
+  await expectFilm(page, "film-tiff-warning", COLORS.tiff, 0);
+
+  // A scene with many colors and tones, from shadows to highlights.
+  const scene = png(1600, 1250, (x, y) => {
+    const tone = x / 1599;
+    if (y > 1050) return [0, 0, 0].fill(Math.round(tone * 255));
+    const hue = (Math.floor(y / 150) / 7) * 2 * Math.PI;
+    const strength = 0.15 + 0.6 * (0.5 + 0.5 * Math.sin(x / 40));
+    return [0, 1, 2].map((c) => {
+      const color = 1 - strength * (0.5 - 0.5 * Math.cos(hue + (c * 2 * Math.PI) / 3));
+      return Math.round(255 * color * (0.08 + 0.92 * tone));
+    });
+  });
+  const opening = Date.now();
+  console.log(await openFile(page, "scene.png", scene, "scene.png: 1600 × 1250"));
+  console.log(await filmStatus(page, "Picture at +0.0 EV"));
+  console.log(`2 MP PNG, from choosing the file to the film picture: ${Date.now() - opening} ms`);
+  await page.waitForTimeout(500);
+  await screenshot(page, "scene-0");
+  for (const ev of [1, -1]) {
+    const changing = Date.now();
+    await setExposure(page, ev);
+    console.log(await filmStatus(page, `Picture at ${ev < 0 ? "" : "+"}${ev}.0 EV`));
+    console.log(`2 MP, from changing the exposure to the new picture: ${Date.now() - changing} ms`);
+    await page.waitForTimeout(500);
+    await screenshot(page, `scene-${ev}`);
+  }
 
   // These times are only printed. A CI computer is not a speed benchmark.
   const texture = (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (x ^ y) & 255];
@@ -374,12 +578,43 @@ try {
   console.log(await openFile(page, "large.png", large, "large.png: 4000 × 3000"));
   const largeTiff = tiff(4000, 3000, (x, y) => texture(x, y).map((value) => value / 255));
   console.log(await openFile(page, "large.tif", largeTiff, "large.tif: 4000 × 3000"));
+  await filmStatus(page, "Picture at -1.0 EV");
   await screenshot(page, "large");
+  assert.deepEqual(await page.evaluate(() => gpuWatch.readbacks), [], "the page read from the GPU");
 
   assert.deepEqual(errors, []);
   assert.deepEqual(outsideRequests(requests, origin), []);
-  assert.deepEqual(requests.slice(requestsAtStart), [], "opening photos made a request");
+  assert.deepEqual(requests.slice(requestsAtStart), [], "opening and editing photos made a request");
+
+  // Really lose the device.
+  await page.evaluate(() => gpuWatch.device.destroy());
+  await page.getByRole("alert").filter({ hasText: "lost its connection to the GPU" }).waitFor();
+  await page.waitForTimeout(1000);
+  const lost = await page.getByRole("alert").textContent();
+  console.log(lost);
+  assert.match(lost, /destroyed.*Reload the page/);
+  const lostImage = await screenshot(page, "device-lost");
+  // The message covers the editor. A photo would not be mostly this color.
+  const background = find(lostImage, [27, 27, 27]).count;
+  assert.ok(background > lostImage.width * lostImage.height * 0.9, "the editor is still shown");
+  assert.deepEqual(outsideRequests(requests, origin), []);
+  console.log("Errors after losing the device:", errors);
   await context.close();
+
+  // Give the engine a shader that does not compile.
+  const broken = await openContext(() => {
+    const createShaderModule = GPUDevice.prototype.createShaderModule;
+    GPUDevice.prototype.createShaderModule = function (descriptor) {
+      const code = descriptor.code.includes("pack4x8unorm") ? "not a shader" : descriptor.code;
+      return createShaderModule.call(this, { ...descriptor, code });
+    };
+  });
+  await broken.page.goto(origin);
+  await filmStatus(broken.page, "Film ready");
+  await openFile(broken.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+  console.log(await filmStatus(broken.page, "Could not make the film picture"));
+  await expectColors(broken.page, "render-failed", PNG_COLORS, true);
+  await broken.context.close();
   console.log(`Requests: ${requests.map(({ url }) => new URL(url).pathname).join(" ")}`);
 
   const filters = "filters/neutral_print_filters.json";

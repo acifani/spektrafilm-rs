@@ -7,6 +7,12 @@ use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_core::pipeline::Pipeline;
 use spektrafilm_core::profile::load_profile_by_name;
 use spektrafilm_core::spectral_service::HANATOS2025_FILE;
+use spektrafilm_core::stages::filming::{input_colorspace_to_xyz, measure_autoexposure_ev};
+use spektrafilm_math::image::ImageBuf;
+use spektrafilm_math::precision::from_f32;
+use spektrafilm_photo::{DecodedPhoto, PhotoColorSpace};
+
+use crate::photo::Reduced;
 
 /// The film that the desktop app starts with.
 const FILM: &str = "kodak_gold_200";
@@ -29,9 +35,6 @@ pub fn required_files() -> [String; 4] {
 }
 
 pub struct Film {
-    /// Kept because some settings need a new pipeline. With the default
-    /// settings, exposure compensation is one of them.
-    #[allow(dead_code)]
     files: Files,
     pub pipeline: Pipeline,
 }
@@ -40,10 +43,16 @@ impl Film {
     /// Prepare the film and paper. If a file is missing or damaged, the error
     /// names it.
     pub fn new(files: Files, params: &RuntimeParams) -> Result<Self, String> {
-        let film = load_profile_by_name(&files, FILM).map_err(|error| error.to_string())?;
-        let paper = load_profile_by_name(&files, PAPER).map_err(|error| error.to_string())?;
-        let pipeline = Pipeline::new_with_spectral(film, paper, params.clone(), &files)?;
+        let pipeline = build(&files, params)?;
         Ok(Self { files, pipeline })
+    }
+
+    /// Change the settings. This builds a new pipeline, because some settings
+    /// change its calibration. With the default settings, exposure
+    /// compensation is one of them.
+    pub fn update(&mut self, params: &RuntimeParams) -> Result<(), String> {
+        self.pipeline = build(&self.files, params)?;
+        Ok(())
     }
 
     /// The film and paper, for example "Kodak Gold 200 on Kodak Portra Endura".
@@ -54,11 +63,99 @@ impl Film {
     }
 }
 
+fn build(files: &Files, params: &RuntimeParams) -> Result<Pipeline, String> {
+    let film = load_profile_by_name(files, FILM).map_err(|error| error.to_string())?;
+    let paper = load_profile_by_name(files, PAPER).map_err(|error| error.to_string())?;
+    Pipeline::new_with_spectral(film, paper, params.clone(), files)
+}
+
+/// A photo at preview size, ready for the film engine.
+pub struct FilmInput {
+    pub image: ImageBuf,
+    color_space: &'static str,
+    /// Photo pixels along one side of a preview pixel.
+    block: f32,
+    /// Length of the preview's frame divided by the photo's. It is over 1 if
+    /// the last block goes past the edge of the photo.
+    frame: f32,
+}
+
+impl FilmInput {
+    /// `reduced` is `photo` at preview size. Auto exposure measures the whole
+    /// photo, so it does not depend on the preview size. It is applied to the
+    /// preview here.
+    pub fn new(
+        photo: &DecodedPhoto,
+        reduced: Reduced,
+        params: &RuntimeParams,
+    ) -> Result<Self, String> {
+        let color_space = match photo.color_space {
+            PhotoColorSpace::LinearSrgb => "sRGB",
+            PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb => {
+                "ProPhoto RGB"
+            }
+            PhotoColorSpace::Unspecified => return Err("its color space is not known".into()),
+        };
+        let mut image = reduced.image;
+        if params.camera.auto_exposure {
+            let ev = measure_autoexposure_ev(
+                &photo.image,
+                &input_colorspace_to_xyz(color_space),
+                &params.camera.auto_exposure_method,
+            );
+            let scale = from_f32(2.0f32.powf(ev));
+            image.data.iter_mut().for_each(|value| *value *= scale);
+        }
+        let block = reduced.block as f32;
+        let preview_side = image.width.max(image.height) as f32 * block;
+        let photo_side = photo.image.width.max(photo.image.height) as f32;
+        Ok(Self {
+            image,
+            color_space,
+            block,
+            frame: preview_side / photo_side,
+        })
+    }
+
+    /// The engine settings that give `edits` on this preview. Effects keep the
+    /// size that they have on the whole photo.
+    pub fn params(&self, edits: &RuntimeParams) -> RuntimeParams {
+        let mut params = edits.clone();
+        params.io.input_color_space = self.color_space.into();
+        // Decoding has already made the photo linear.
+        params.io.input_cctf_decoding = false;
+        // Already applied to the image.
+        params.camera.auto_exposure = false;
+        // The engine gets the size of a pixel from the film format. This makes
+        // a preview pixel exactly `block` times the size of a photo pixel.
+        params.camera.film_format_mm *= self.frame;
+        // These sizes are in photo pixels.
+        for size in [
+            &mut params.film_render.grain.blur,
+            &mut params.film_render.glare.blur,
+            &mut params.print_render.glare.blur,
+            &mut params.scanner.lens_blur,
+            &mut params.scanner.unsharp_mask[0],
+        ] {
+            *size /= self.block;
+        }
+        params
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
     use std::path::Path;
 
+    use image::{ExtendedColorType, ImageEncoder};
+    use moxcms::{ColorProfile, Vector3d};
+    use spektrafilm_core::stages::filming::pixel_size_um;
+    use spektrafilm_gpu::cpu_backend::CpuBackend;
+    use spektrafilm_math::precision::to_f64;
+
     use super::*;
+    use crate::photo;
 
     fn files() -> Files {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
@@ -89,5 +186,166 @@ mod tests {
             let error = Film::new(files, &RuntimeParams::default()).err().unwrap();
             assert!(error.contains(&name), "{name}: {error}");
         }
+    }
+
+    fn decoded(width: u32, height: u32) -> DecodedPhoto {
+        let bytes: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 31 % 251) as u8)
+            .collect();
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&bytes, width, height, ExtendedColorType::Rgb8)
+            .unwrap();
+        photo::open("photo.png", png).unwrap()
+    }
+
+    #[test]
+    fn effects_keep_their_size_on_a_smaller_preview() {
+        let photo = decoded(601, 400);
+        let edits = RuntimeParams::default();
+        for (max_side, block) in [(601, 1.0), (301, 2.0), (100, 7.0)] {
+            let reduced = photo::reduce(&photo, max_side);
+            let input = FilmInput::new(&photo, reduced, &edits).unwrap();
+            let params = input.params(&edits);
+            let pixel = |params: &RuntimeParams, image: &ImageBuf| {
+                pixel_size_um(params.camera.film_format_mm, image.width, image.height)
+            };
+            let ratio = pixel(&params, &input.image) / pixel(&edits, &photo.image);
+            assert!((ratio / block - 1.0).abs() < 1e-5, "{ratio} {block}");
+            assert_eq!(
+                params.film_render.grain.blur * block,
+                edits.film_render.grain.blur
+            );
+            let (sharpen, edited) = (params.scanner.unsharp_mask, edits.scanner.unsharp_mask);
+            assert_eq!((sharpen[0] * block, sharpen[1]), (edited[0], edited[1]));
+        }
+    }
+
+    #[test]
+    fn auto_exposure_measures_the_whole_photo() {
+        let photo = decoded(600, 400);
+        let edits = RuntimeParams::default();
+        let ev = measure_autoexposure_ev(
+            &photo.image,
+            &input_colorspace_to_xyz("sRGB"),
+            &edits.camera.auto_exposure_method,
+        );
+        for max_side in [600, 150] {
+            let before = photo::reduce(&photo, max_side).image;
+            let reduced = photo::reduce(&photo, max_side);
+            let input = FilmInput::new(&photo, reduced, &edits).unwrap();
+            assert!(!input.params(&edits).camera.auto_exposure);
+            for (after, before) in input.image.data.iter().zip(&before.data) {
+                let expected = to_f64(*before) * 2.0f64.powf(ev.into());
+                assert!((to_f64(*after) - expected).abs() < 1e-5);
+            }
+        }
+    }
+
+    /// The browser test compares the colors on screen with these. They come
+    /// from the CPU engine, using the same settings and color space rule as the
+    /// desktop app, and not from the page's own preparation.
+    ///
+    /// To update the file, set `UPDATE_FILM_COLORS=1` and run this test.
+    #[test]
+    fn browser_test_colors_match_the_cpu_engine() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("browser-test/film-colors.json");
+        let mut colors: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let update = std::env::var_os("UPDATE_FILM_COLORS").is_some();
+        let patch = colors["patch"].as_u64().unwrap() as usize;
+        let files = files();
+
+        let mut wrong = Vec::new();
+        for (name, color_space) in [("png", "sRGB"), ("tiff", "ProPhoto RGB")] {
+            let input: Vec<[u8; 3]> =
+                serde_json::from_value(colors[name]["input"].clone()).unwrap();
+            let photo = patches(name, patch, &input);
+            let film = colors[name]["film"].as_object().unwrap().clone();
+            for (ev, expected) in film {
+                let mut params = RuntimeParams::default();
+                params.io.input_color_space = color_space.into();
+                params.camera.exposure_compensation_ev = ev.parse().unwrap();
+                let output = build(&files, &params)
+                    .unwrap()
+                    .process(photo.image.clone(), &CpuBackend);
+                let actual = averages(&output, patch);
+                let expected: Vec<[f64; 3]> = serde_json::from_value(expected).unwrap_or_default();
+                let close = expected.len() == actual.len()
+                    && (expected.iter().flatten())
+                        .zip(actual.iter().flatten())
+                        .all(|(expected, actual)| (expected - actual).abs() <= 0.1);
+                if !close {
+                    wrong.push(format!("{name} at {ev} EV: {actual:?}"));
+                }
+                colors[name]["film"][&ev] = serde_json::json!(actual);
+            }
+        }
+        if update {
+            let text = serde_json::to_string_pretty(&colors).unwrap() + "\n";
+            std::fs::write(&path, text).unwrap();
+        } else {
+            assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+        }
+    }
+
+    /// A photo with two rows of two flat colors, as the browser test makes it.
+    /// The TIFF has no profile, and holds the colors as linear ProPhoto RGB.
+    fn patches(name: &str, patch: usize, colors: &[[u8; 3]]) -> DecodedPhoto {
+        let side = 2 * patch;
+        let pixels = (0..side * side).map(|i| colors[i % side / patch + i / side / patch * 2]);
+        let mut bytes = Cursor::new(Vec::new());
+        let side = side as u32;
+        if name == "png" {
+            let data: Vec<u8> = pixels.flatten().collect();
+            image::codecs::png::PngEncoder::new(&mut bytes)
+                .write_image(&data, side, side, ExtendedColorType::Rgb8)
+                .unwrap();
+        } else {
+            let to_prophoto = ColorProfile::new_pro_photo_rgb()
+                .rgb_to_xyz_matrix()
+                .inverse()
+                .mat_mul(ColorProfile::new_srgb().rgb_to_xyz_matrix());
+            let data: Vec<u16> = pixels
+                .flat_map(|color| {
+                    let v = color.map(|value| {
+                        let v = f64::from(value) / 255.0;
+                        if v <= 0.04045 {
+                            v / 12.92
+                        } else {
+                            ((v + 0.055) / 1.055).powf(2.4)
+                        }
+                    });
+                    to_prophoto.mul_vector(Vector3d { v }).v
+                })
+                .map(|value| (value * 65535.0).round() as u16)
+                .collect();
+            image::ImageBuffer::<image::Rgb<u16>, _>::from_raw(side, side, data)
+                .unwrap()
+                .write_to(&mut bytes, image::ImageFormat::Tiff)
+                .unwrap();
+        }
+        photo::open(&format!("photo.{name}"), bytes.into_inner()).unwrap()
+    }
+
+    /// The average 8-bit color of each patch, to two decimal places. Colors
+    /// near the edges mix, so a quarter of the patch is left out on each side.
+    fn averages(image: &ImageBuf, patch: usize) -> Vec<[f64; 3]> {
+        let width = image.width as usize;
+        let inside = patch / 4..patch - patch / 4;
+        let count = (inside.len() * inside.len()) as f64;
+        let average = |i: usize| {
+            let mut sum = [0.0; 3];
+            for y in inside.clone() {
+                for x in inside.clone() {
+                    let pixel = (y + i / 2 * patch) * width + x + i % 2 * patch;
+                    for (sum, value) in sum.iter_mut().zip(&image.data[pixel * 3..]) {
+                        *sum += to_f64(*value) * 255.0;
+                    }
+                }
+            }
+            sum.map(|sum| (sum / count * 100.0).round() / 100.0)
+        };
+        (0..4).map(average).collect()
     }
 }

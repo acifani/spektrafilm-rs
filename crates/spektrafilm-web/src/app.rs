@@ -10,7 +10,8 @@ use spektrafilm_photo::DecodedPhoto;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::film::{self, Film};
+use crate::film::{self, Film, FilmInput};
+use crate::film_preview::{FilmPreview, Picture};
 use crate::photo;
 use crate::start::element;
 
@@ -20,8 +21,9 @@ extern "C" {
     fn fetch_data(name: &str) -> Promise;
 }
 
-/// Longest side of the plain preview, in pixels.
-const MAX_PREVIEW_SIDE: usize = 2048;
+/// Longest side of a preview, in pixels. Most photos have previews of 1 to 3
+/// megapixels. WebGPU's default limits are enough, even for a square photo.
+pub const MAX_PREVIEW_SIDE: u32 = 2048;
 
 const ERROR_FILL: egui::Color32 = egui::Color32::from_rgb(110, 24, 24);
 
@@ -50,10 +52,11 @@ enum State {
 
 struct OpenPhoto {
     name: String,
-    /// The decoded input for the film engine.
     photo: DecodedPhoto,
-    /// The plain preview of `photo`.
+    /// The preview without the film look.
     preview: egui::TextureHandle,
+    /// The preview that the film engine renders.
+    input: FilmInput,
     /// How long decoding and preparing the preview blocked the page.
     open_ms: f64,
 }
@@ -105,6 +108,7 @@ pub struct App {
     /// The edit settings. Exposure is `camera.exposure_compensation_ev`.
     params: RuntimeParams,
     film: FilmState,
+    preview: FilmPreview,
     loaded_files: LoadedFiles,
     load_start: f64,
     /// Last text given to screen readers, which cannot read the canvas.
@@ -114,7 +118,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, preview: FilmPreview) -> Self {
         let input: web_sys::HtmlInputElement = element("file").unchecked_into();
         let chosen = Rc::new(RefCell::new(Chosen::default()));
         let on_change = Closure::new({
@@ -161,6 +165,7 @@ impl App {
             state: State::Empty,
             params: RuntimeParams::default(),
             film: FilmState::Loading,
+            preview,
             loaded_files,
             load_start,
             announced: String::new(),
@@ -171,6 +176,9 @@ impl App {
 
     fn advance(&mut self, ctx: &egui::Context) {
         let event = self.chosen.borrow_mut().event.take();
+        if event.is_some() {
+            self.preview.clear();
+        }
         self.state = match (event, std::mem::replace(&mut self.state, State::Empty)) {
             (Some(Event::Reading(name)), _) => State::Reading(name),
             (Some(Event::Read(name, Ok(bytes))), _) => {
@@ -178,7 +186,10 @@ impl App {
                 State::Decoding(name, bytes)
             }
             (Some(Event::Read(name, Err(error))), _) => State::Failed(failure(&name, &error)),
-            (None, State::Decoding(name, bytes)) => open(ctx, name, bytes),
+            (None, State::Decoding(name, bytes)) => {
+                self.preview.request();
+                open(ctx, name, bytes, &self.params)
+            }
             (None, state) => state,
         };
     }
@@ -197,6 +208,7 @@ impl App {
             (Some(Err(error)), _) => FilmState::Failed(error),
             (None, FilmState::Preparing { files, load_ms }) => {
                 let start = now_ms();
+                self.preview.request();
                 match Film::new(files, &self.params) {
                     Ok(film) => FilmState::Ready {
                         film: Box::new(film),
@@ -208,6 +220,59 @@ impl App {
             }
             (None, film) => film,
         };
+    }
+
+    /// Show the newest finished picture, and start the next one if needed.
+    fn advance_preview(&mut self, ctx: &egui::Context) {
+        self.preview.finish();
+        if let (State::Open(open), FilmState::Ready { film, .. }) = (&self.state, &mut self.film) {
+            self.preview.start(ctx, film, &open.input, &self.params);
+        }
+    }
+
+    /// The state of the film and its picture, and whether it is an error.
+    fn film_status(&self) -> (String, bool) {
+        let film = self.film.status();
+        let ready = matches!(self.film, FilmState::Ready { .. });
+        if !ready || !matches!(self.state, State::Open(_)) {
+            return (film, matches!(self.film, FilmState::Failed(_)));
+        }
+        match self.preview.picture() {
+            Picture::Failed(error) => (format!("Could not make the film picture: {error}."), true),
+            _ if self.preview.is_updating() => (format!("{film}. Updating the picture…"), false),
+            Picture::None => (film, false),
+            Picture::Ready(times) => {
+                let text = format!(
+                    "{film}. Picture at {:+.1} EV: film {:.0} ms, CPU {:.0} ms, GPU {:.0} ms",
+                    times.ev, times.film, times.cpu, times.gpu
+                );
+                (text, false)
+            }
+        }
+    }
+
+    fn exposure(&mut self, ui: &mut egui::Ui) {
+        let film = matches!(self.film, FilmState::Ready { .. });
+        let enabled = film && matches!(self.state, State::Open(_));
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.horizontal(|ui| {
+                let ev = &mut self.params.camera.exposure_compensation_ev;
+                // The same range and step as in the desktop app.
+                let slider = egui::Slider::new(ev, -5.0..=5.0)
+                    .text("Exposure (EV)")
+                    .step_by(0.1);
+                ui.spacing_mut().slider_width = 300.0;
+                let mut changed = ui.add(slider).changed();
+                if ui.button("Reset").clicked() {
+                    *ev = 0.0;
+                    changed = true;
+                }
+                if changed {
+                    self.preview.request();
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
     }
 
     fn status(&self) -> String {
@@ -227,8 +292,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.advance(ctx);
         self.advance_film(ctx);
+        self.advance_preview(ctx);
         let status = self.status();
-        let film_status = self.film.status();
+        let (film_status, film_failed) = self.film_status();
 
         egui::TopBottomPanel::top("controls").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -240,8 +306,9 @@ impl eframe::App for App {
                 }
             });
         });
+        egui::TopBottomPanel::top("exposure").show(ctx, |ui| self.exposure(ui));
         egui::TopBottomPanel::bottom("film").show(ctx, |ui| {
-            if matches!(self.film, FilmState::Failed(_)) {
+            if film_failed {
                 show_error(ui, &film_status);
             } else {
                 ui.label(&film_status);
@@ -249,12 +316,21 @@ impl eframe::App for App {
         });
         egui::CentralPanel::default().show(ctx, |ui| match &self.state {
             State::Open(open) => {
-                ui.strong("Original photo. The film look is not applied yet.");
+                let film = self.preview.texture();
+                ui.strong(if film.is_some() {
+                    "Film picture"
+                } else {
+                    "Original photo, without the film look"
+                });
                 if let Some(warning) = &open.photo.warning {
                     ui.colored_label(ui.visuals().warn_fg_color, warning);
                 }
+                let image = film.map_or_else(
+                    || egui::Image::new(&open.preview),
+                    |(id, size)| egui::Image::new((id, size)),
+                );
                 ui.add(
-                    egui::Image::new(&open.preview)
+                    image
                         .fit_to_original_size(1.0 / ctx.pixels_per_point())
                         .max_size(ui.available_size()),
                 );
@@ -311,13 +387,18 @@ async fn load_film_files() -> Result<film::Files, String> {
     Ok(files)
 }
 
-fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>) -> State {
+fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>, params: &RuntimeParams) -> State {
     let start = now_ms();
     let photo = match photo::open(&name, bytes) {
         Ok(photo) => photo,
         Err(error) => return State::Failed(failure(&name, &error)),
     };
-    let preview = photo::preview(&photo, MAX_PREVIEW_SIDE);
+    let reduced = photo::reduce(&photo, MAX_PREVIEW_SIDE as usize);
+    let preview = photo::preview(&reduced);
+    let input = match FilmInput::new(&photo, reduced, params) {
+        Ok(input) => input,
+        Err(error) => return State::Failed(failure(&name, &error)),
+    };
     let preview = ctx.load_texture(
         "photo preview",
         egui::ColorImage::from_rgb(preview.size, &preview.rgb),
@@ -327,6 +408,7 @@ fn open(ctx: &egui::Context, name: String, bytes: Vec<u8>) -> State {
         name,
         photo,
         preview,
+        input,
         open_ms: now_ms() - start,
     }))
 }
@@ -349,7 +431,7 @@ async fn read(file: &web_sys::File) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn now_ms() -> f64 {
+pub fn now_ms() -> f64 {
     web_sys::window()
         .and_then(|window| window.performance())
         .map_or(0.0, |performance| performance.now())

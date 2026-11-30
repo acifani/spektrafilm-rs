@@ -1,6 +1,7 @@
 //! Opens photos and prepares the plain preview, which has no film look.
 
 use moxcms::{ColorProfile, Matrix3d, Vector3d};
+use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, srgb_encode, to_f64};
 use spektrafilm_photo::{DecodedPhoto, PhotoColorSpace, PhotoFormat, decode_photo};
 
@@ -19,27 +20,30 @@ pub fn open(name: &str, bytes: Vec<u8>) -> Result<DecodedPhoto, String> {
     Ok(photo)
 }
 
+/// A decoded photo at preview size. It is still linear, and its color space
+/// has not changed.
+pub struct Reduced {
+    pub image: ImageBuf,
+    pub color_space: PhotoColorSpace,
+    /// Each preview pixel is the average of a square block of photo pixels.
+    /// This is the length of one side of that block.
+    pub block: usize,
+}
+
 /// An 8-bit sRGB image.
 pub struct Preview {
     pub size: [usize; 2],
     pub rgb: Vec<u8>,
 }
 
-/// Convert a decoded photo to sRGB, with no side longer than `max_side`.
-///
-/// Large photos are reduced by averaging square blocks of linear light.
-pub fn preview(photo: &DecodedPhoto, max_side: usize) -> Preview {
-    let to_srgb = match photo.color_space {
-        PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb => {
-            Some(prophoto_to_srgb())
-        }
-        PhotoColorSpace::LinearSrgb | PhotoColorSpace::Unspecified => None,
-    };
+/// Reduce a photo so that no side is longer than `max_side`, by averaging
+/// square blocks of linear light.
+pub fn reduce(photo: &DecodedPhoto, max_side: usize) -> Reduced {
     let width = photo.image.width as usize;
     let height = photo.image.height as usize;
     let block = width.max(height).div_ceil(max_side).max(1);
     let size = [width.div_ceil(block), height.div_ceil(block)];
-    let mut rgb = Vec::with_capacity(size[0] * size[1] * 3);
+    let mut data = Vec::with_capacity(size[0] * size[1] * 3);
     for top in (0..height).step_by(block) {
         let rows = top..(top + block).min(height);
         for left in (0..width).step_by(block) {
@@ -54,17 +58,39 @@ pub fn preview(photo: &DecodedPhoto, max_side: usize) -> Preview {
                 }
             }
             let count = (rows.len() * columns.len()) as f64;
-            let mut linear = sum.map(|sum| sum / count);
-            if let Some(matrix) = to_srgb {
-                linear = matrix.mul_vector(Vector3d { v: linear }).v;
-            }
-            rgb.extend(linear.map(|value| {
-                let encoded = to_f64(srgb_encode(from_f64(value.clamp(0.0, 1.0))));
-                (encoded * 255.0).round() as u8
-            }));
+            data.extend(sum.map(|sum| from_f64(sum / count)));
         }
     }
-    Preview { size, rgb }
+    Reduced {
+        image: ImageBuf::from_data(size[0] as u32, size[1] as u32, data),
+        color_space: photo.color_space,
+        block,
+    }
+}
+
+/// Convert a reduced photo to sRGB.
+pub fn preview(photo: &Reduced) -> Preview {
+    let to_srgb = match photo.color_space {
+        PhotoColorSpace::LinearProPhotoRgb | PhotoColorSpace::AssumedLinearProPhotoRgb => {
+            Some(prophoto_to_srgb())
+        }
+        PhotoColorSpace::LinearSrgb | PhotoColorSpace::Unspecified => None,
+    };
+    let mut rgb = Vec::with_capacity(photo.image.data.len());
+    for pixel in photo.image.data.chunks_exact(3) {
+        let mut linear = [pixel[0], pixel[1], pixel[2]].map(to_f64);
+        if let Some(matrix) = to_srgb {
+            linear = matrix.mul_vector(Vector3d { v: linear }).v;
+        }
+        rgb.extend(linear.map(|value| {
+            let encoded = to_f64(srgb_encode(from_f64(value.clamp(0.0, 1.0))));
+            (encoded * 255.0).round() as u8
+        }));
+    }
+    Preview {
+        size: [photo.image.width as usize, photo.image.height as usize],
+        rgb,
+    }
 }
 
 /// Both matrices use the same D50 white point, so sRGB colors that were
@@ -81,7 +107,6 @@ mod tests {
     use std::io::Cursor;
 
     use image::{ExtendedColorType, ImageEncoder};
-    use spektrafilm_math::image::ImageBuf;
     use spektrafilm_photo::Orientation;
 
     use super::*;
@@ -101,7 +126,7 @@ mod tests {
         image::codecs::png::PngEncoder::new(&mut bytes)
             .write_image(&COLORS, 4, 1, ExtendedColorType::Rgb8)
             .unwrap();
-        let preview = preview(&open("photo.PNG", bytes).unwrap(), 2048);
+        let preview = preview(&reduce(&open("photo.PNG", bytes).unwrap(), 2048));
         assert_eq!(preview.size, [4, 1]);
         assert_eq!(preview.rgb, COLORS);
     }
@@ -118,7 +143,7 @@ mod tests {
             .unwrap();
         let photo = open("photo.tif", bytes.into_inner()).unwrap();
         assert_eq!(photo.color_space, PhotoColorSpace::LinearProPhotoRgb);
-        assert_close(&preview(&photo, 2048).rgb, &COLORS);
+        assert_close(&preview(&reduce(&photo, 2048)).rgb, &COLORS);
     }
 
     #[test]
@@ -133,7 +158,7 @@ mod tests {
             orientation: Orientation::NoTransforms,
             warning: None,
         };
-        let preview = preview(&photo, 3);
+        let preview = preview(&reduce(&photo, 3));
         assert_eq!(preview.size, [3, 1]);
         // Linear 0.5 is 188 in sRGB, and linear 0.25 is 137.
         assert_close(&preview.rgb, &[188, 188, 188, 188, 188, 188, 137, 137, 137]);
