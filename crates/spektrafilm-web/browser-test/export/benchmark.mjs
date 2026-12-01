@@ -59,9 +59,28 @@ async function measurePair(fullSize, threads) {
   page.on("pageerror", (error) => errors?.push(String(error)));
   try {
     await page.goto(address);
-    report.userAgent = await page.evaluate(() => navigator.userAgent);
-    await page.evaluate(() => { window.worker = new Worker("worker.js", { type: "module" }); });
-    for (const run of ["first", "repeat"]) {
+    const environment = await page.evaluate(() => ({
+      userAgent: navigator.userAgent,
+      crossOriginIsolated,
+      browserCpus: navigator.hardwareConcurrency,
+    }));
+    Object.assign(report, environment);
+    let restart = true;
+    for (const attempt of [0, 1]) {
+      const run = attempt === 0 ? "first" : restart ? "retry" : "repeat";
+      if (restart) {
+        try {
+          await page.evaluate(() => {
+            window.worker?.terminate();
+            window.worker = new Worker("worker.js", { type: "module" });
+          });
+        } catch (error) {
+          const entry = { fullSize, requestedThreads: threads, run, error: String(error) };
+          report.runs.push(entry);
+          console.log(JSON.stringify(entry));
+          break;
+        }
+      }
       progress = [];
       errors = [];
       const result = await page.evaluate(measureExport, { fullSize, threads })
@@ -74,10 +93,8 @@ async function measurePair(fullSize, threads) {
       const entry = { fullSize, requestedThreads: threads, run, peakWasmBytes, stages, errors, ...result };
       report.runs.push(entry);
       console.log(JSON.stringify(entry));
-      if (result.error) {
-        // A failed worker may have exhausted its linear memory or exited.
-        break;
-      }
+      restart = Boolean(result.error);
+      if (restart) continue;
       assert.equal(result.threads, threads, "wrong number of Rayon threads");
       assert.equal(progress.at(-1)?.stage, "complete");
       assert.match(result.checksum, /^[0-9a-f]{16}$/);

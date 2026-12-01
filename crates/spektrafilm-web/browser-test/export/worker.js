@@ -13,11 +13,13 @@ async function load(path) {
 
 let session;
 let reference;
+let wasmMemory;
 self.onmessage = async ({ data: { fullSize, threads } }) => {
   const started = performance.now();
   function progress(stage, memory) {
+    if (memory) wasmMemory = memory;
     self.postMessage({
-      progress: { stage, ms: performance.now() - started, wasmBytes: memory?.buffer.byteLength },
+      progress: { stage, ms: performance.now() - started, wasmBytes: wasmMemory?.buffer.byteLength },
     });
   }
   try {
@@ -29,7 +31,7 @@ self.onmessage = async ({ data: { fullSize, threads } }) => {
         Promise.all(paths.map(load)),
         load("repeatable.f64"),
       ]);
-      await wasm.default();
+      wasmMemory = (await wasm.default()).memory;
       if (threads > 1) {
         progress("thread_pool");
         await wasm.initThreadPool(threads);
@@ -40,6 +42,7 @@ self.onmessage = async ({ data: { fullSize, threads } }) => {
     const checksum = session.render(fullSize ? undefined : reference, progress);
     self.postMessage({ result: { threads: session.threads(), checksum } });
   } catch (error) {
+    progress("failed");
     self.postMessage({ result: { error: String(error) } });
   }
 };
