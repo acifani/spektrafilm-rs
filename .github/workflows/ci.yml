@@ -134,7 +134,7 @@ jobs:
 
   web:
     name: Web page
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -143,6 +143,7 @@ jobs:
       - id: check
         run: |
           git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml crates/spektrafilm-web/browser-test || echo "edge=true" >> "$GITHUB_OUTPUT"
       - if: steps.check.outputs.code
         uses: actions/cache@v4
         with:
@@ -172,6 +173,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: web-page-screenshots
+          path: target/web/screenshots
+          if-no-files-found: ignore
+      - if: steps.check.outputs.edge
+        name: Test the page in Edge
+        working-directory: crates/spektrafilm-web/browser-test
+        env:
+          SPEKTRAFILM_BROWSER: msedge
+        run: npm test
+      - if: always() && steps.check.outputs.edge
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-page-edge-screenshots
           path: target/web/screenshots
           if-no-files-found: ignore
 

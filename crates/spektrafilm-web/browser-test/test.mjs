@@ -1,4 +1,4 @@
-// Tests the built page in headless Chrome on a software WebGPU adapter.
+// Tests the built page on a software WebGPU adapter in a Chromium browser.
 //
 // Build both versions of the page with web.mjs first. Screenshots are saved in
 // target/web/screenshots.
@@ -43,8 +43,9 @@ const normal = await serve(siteDirectory(false), 0);
 const software = await serve(siteDirectory(true), 0);
 const address = (server, host = "127.0.0.1") => `http://${host}:${server.address().port}`;
 
+const channel = process.env.SPEKTRAFILM_BROWSER ?? "chrome";
 const browser = await chromium.launch({
-  channel: "chrome",
+  channel,
   args: [
     // Together, these options give Chrome a software WebGPU adapter, and
     // screenshots include what it draws.
@@ -59,6 +60,7 @@ const browser = await chromium.launch({
     "--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   ],
 });
+console.log(`${channel} ${browser.version()} on ${process.platform} ${process.arch}`);
 
 // Record every request in a new browser context, and every error on its page.
 async function openContext(prepare) {
