@@ -1,4 +1,5 @@
-//! Changing only the exposure gives the same pipeline as building a new one.
+//! Changing only the film or print exposure gives the same pipeline as building
+//! a new one.
 
 use std::path::Path;
 
@@ -162,4 +163,38 @@ fn pipeline_without_spectral_data() {
         fresh.print_exposure_factor()
     );
     assert_eq!(pixels(&changed), pixels(&fresh));
+}
+
+#[test]
+fn print_exposure_changes_match_a_new_pipeline() {
+    type Change = fn(&mut RuntimeParams);
+    let cases: [(&str, &str, Change); 3] = [
+        ("kodak_gold_200", "kodak_portra_endura", |_| {}),
+        ("kodak_gold_200", "kodak_portra_endura", |params| {
+            params.enlarger.normalize_print_exposure = false;
+            params.enlarger.print_exposure_compensation = false;
+        }),
+        ("kodak_doublex", "kodak_2302", |_| {}),
+    ];
+    for (film, print, change) in cases {
+        let mut params = RuntimeParams::default();
+        params.film_render.grain.active = false;
+        params.scanner.white_correction = true;
+        params.scanner.black_correction = true;
+        params.enlarger.preflash_exposure = 0.02;
+        change(&mut params);
+        let mut changed = build(film, print, &params);
+        // The film exposure changes too, so this also checks both setters.
+        for (exposure, ev) in [(0.5, 0.0), (2.0, 1.0), (1.0, 1.0)] {
+            let case = format!("{film} on {print}, print exposure {exposure}, {ev} EV");
+            params.enlarger.print_exposure = exposure;
+            params.camera.exposure_compensation_ev = ev;
+            let fresh = build(film, print, &params);
+
+            changed.set_exposure_compensation(ev);
+            assert_ne!(pixels(&changed), pixels(&fresh), "{case}");
+            changed.set_print_exposure(exposure);
+            assert_same(&changed, &fresh, &case);
+        }
+    }
 }

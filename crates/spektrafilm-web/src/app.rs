@@ -25,6 +25,10 @@ extern "C" {
 /// megapixels. WebGPU's default limits are enough, even for a square photo.
 pub const MAX_PREVIEW_SIDE: u32 = 2048;
 
+/// The narrowest space, in points, that shows the exposure controls side by
+/// side.
+const SIDE_BY_SIDE: f32 = 700.0;
+
 const ERROR_FILL: egui::Color32 = egui::Color32::from_rgb(110, 24, 24);
 
 /// The file that the person chose last. Choosing another file replaces it, so
@@ -105,7 +109,8 @@ pub struct App {
     input: web_sys::HtmlInputElement,
     chosen: Rc<RefCell<Chosen>>,
     state: State,
-    /// The edit settings. Exposure is `camera.exposure_compensation_ev`.
+    /// The edit settings. Film exposure is `camera.exposure_compensation_ev`,
+    /// and print exposure is `enlarger.print_exposure`.
     params: RuntimeParams,
     film: FilmState,
     preview: FilmPreview,
@@ -246,8 +251,9 @@ impl App {
             Picture::None => (film, false),
             Picture::Ready(times) => {
                 let text = format!(
-                    "{film}. Picture at {:+.1} EV: film {:.0} ms, CPU {:.0} ms, GPU {:.0} ms",
-                    times.ev, times.film, times.cpu, times.gpu
+                    "{film}. Picture at {:+.1} EV, print exposure {:.2}: film {:.0} ms, \
+                    CPU {:.0} ms, GPU {:.0} ms",
+                    times.ev, times.print_exposure, times.film, times.cpu, times.gpu
                 );
                 (text, false)
             }
@@ -257,25 +263,35 @@ impl App {
     fn exposure(&mut self, ui: &mut egui::Ui) {
         let film = matches!(self.film, FilmState::Ready { .. });
         let enabled = film && matches!(self.state, State::Open(_));
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.horizontal(|ui| {
-                let ev = &mut self.params.camera.exposure_compensation_ev;
-                // The same range and step as in the desktop app.
-                let slider = egui::Slider::new(ev, -5.0..=5.0)
-                    .text("Exposure (EV)")
-                    .step_by(0.1);
-                ui.spacing_mut().slider_width = 300.0;
-                let mut changed = ui.add(slider).changed();
-                if ui.button("Reset").clicked() {
-                    *ev = 0.0;
-                    changed = true;
-                }
-                if changed {
-                    self.preview.request();
-                    ui.ctx().request_repaint();
-                }
-            });
-        });
+        let ev = &mut self.params.camera.exposure_compensation_ev;
+        let print = &mut self.params.enlarger.print_exposure;
+        // The sliders have the same ranges, step, and scale as in the desktop
+        // app.
+        let mut film_control = |ui: &mut egui::Ui| {
+            let help = "Changes color and tone. The print keeps the brightness about the same.";
+            control(ui, enabled, "Film exposure (EV)", help, ev, 0.0, |ev| {
+                egui::Slider::new(ev, -5.0..=5.0).step_by(0.1)
+            })
+        };
+        let mut print_control = |ui: &mut egui::Ui| {
+            let help = "Higher values make the picture darker. Lower values make it lighter.";
+            control(ui, enabled, "Print exposure", help, print, 1.0, |print| {
+                egui::Slider::new(print, 0.1..=5.0).logarithmic(true)
+            })
+        };
+        let changed = if ui.available_width() >= SIDE_BY_SIDE {
+            ui.columns(2, |columns| {
+                let film = film_control(&mut columns[0]);
+                print_control(&mut columns[1]) || film
+            })
+        } else {
+            let film = film_control(ui);
+            print_control(ui) || film
+        };
+        if changed {
+            self.preview.request();
+            ui.ctx().request_repaint();
+        }
     }
 
     fn status(&self) -> String {
@@ -300,7 +316,7 @@ impl eframe::App for App {
         let (film_status, film_failed) = self.film_status();
 
         egui::TopBottomPanel::top("controls").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Open photo…").clicked() {
                     self.input.click();
                 }
@@ -352,6 +368,35 @@ impl eframe::App for App {
         announce("status", &mut self.announced, announcement);
         announce("film-status", &mut self.announced_film, film_status);
     }
+}
+
+/// A named slider with a reset button and help text. Returns true if its value
+/// has changed. The slider gets narrower to fit a small window, and the help
+/// text wraps.
+fn control(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    name: &str,
+    help: &str,
+    value: &mut f32,
+    default: f32,
+    slider: impl for<'a> FnOnce(&'a mut f32) -> egui::Slider<'a>,
+) -> bool {
+    let name = ui.strong(name).id;
+    let row = ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            // Leave room for the value and the reset button.
+            ui.spacing_mut().slider_width = (ui.available_width() - 120.0).clamp(80.0, 300.0);
+            let before = *value;
+            ui.add(slider(&mut *value)).labelled_by(name);
+            if ui.button("Reset").clicked() {
+                *value = default;
+            }
+            *value != before
+        })
+    });
+    ui.label(help);
+    row.inner.inner
 }
 
 fn show_error(ui: &mut egui::Ui, error: &str) {

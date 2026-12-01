@@ -27,11 +27,12 @@ pub enum Picture {
     Failed(String),
 }
 
-/// The exposure of a picture, and how long each part of rendering it took, in
+/// The exposures of a picture, and how long each part of rendering it took, in
 /// milliseconds. The first two parts block the page.
 #[derive(Clone, Copy)]
 pub struct Times {
     pub ev: f32,
+    pub print_exposure: f32,
     /// Updating the film for the new settings.
     pub film: f64,
     /// Preparing the engine's input and giving the work to the GPU.
@@ -198,6 +199,7 @@ impl FilmPreview {
         });
         Ok(Times {
             ev: edits.camera.exposure_compensation_ev,
+            print_exposure: edits.enlarger.print_exposure,
             film: updated - start,
             cpu: submitted - updated,
             gpu: 0.0,

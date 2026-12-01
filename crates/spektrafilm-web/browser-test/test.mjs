@@ -24,6 +24,9 @@ const PATCH = COLORS.patch;
 // evens out most of the rounding to whole steps. The largest difference in the
 // first CI run was 0.22.
 const FILM_LIMIT = 0.5;
+// How much the gray patch must change, in 8-bit steps, when print exposure
+// doubles or halves. In the CPU engine, it changes by about 75.
+const GRAY_CHANGE = 50;
 const ERROR_FILL = [110, 24, 24];
 // Four sRGB colors per file, in reading order. The two files share no color, so
 // a preview left over from the other file cannot pass.
@@ -181,11 +184,15 @@ function largestDifference(a, b) {
   return Math.max(...a.flatMap((color, i) => color.map((value, c) => Math.abs(value - b[i][c]))));
 }
 
-// Wait for the film picture at `ev`, and check it against the CPU engine. At
-// 0 EV, this can also find out where the photo is.
-async function expectFilm(page, name, colors, ev, place) {
-  const status = await filmStatus(page, `Picture at ${ev < 0 ? "" : "+"}${ev}.0 EV`);
-  const expected = colors.film[ev];
+// What the page says when the picture has these exposures.
+const pictureAt = (ev, print = 1) =>
+  `Picture at ${ev < 0 ? "" : "+"}${ev}.0 EV, print exposure ${print.toFixed(2)}:`;
+
+// Wait for the film picture at these exposures, and check it against the CPU
+// engine. Without `place`, this also finds out where the photo is.
+async function expectFilm(page, name, colors, ev, place, print = 1) {
+  const status = await filmStatus(page, pictureAt(ev, print));
+  const expected = colors.film[`${ev} ${print}`];
   let image;
   let actual;
   let difference = Infinity;
@@ -206,14 +213,35 @@ async function expectFilm(page, name, colors, ev, place) {
   return { image, place, actual };
 }
 
-// The exposure slider is 300 pixels wide, and each end has room for half of its
-// handle.
-const SLIDER = { x: 158, y: 33, perEv: 28.5 };
-const RESET = { x: 468, y: 33 };
+// Both sliders are 300 pixels wide, and each end has room for half of the
+// handle. x is the middle of the film slider, and the left end of the other.
+const SLIDER = { x: 158, y: 50, perEv: 28.5 };
+const RESET = { x: 384, y: 50 };
+const PRINT_SLIDER = { x: 504, y: 50 };
+const PRINT_RESET = { x: 880, y: 50 };
+
+// The print exposure slider is logarithmic, from 0.1 to 5.
+const printX = (value) =>
+  PRINT_SLIDER.x + 7.5 + (285 * Math.log(value / 0.1)) / Math.log(5 / 0.1);
 
 // Click on the slider, as a person does.
 async function setExposure(page, ev) {
   await page.mouse.click(SLIDER.x + ev * SLIDER.perEv, SLIDER.y);
+}
+
+async function drag(page, from, to, y) {
+  await page.mouse.move(from, y);
+  await page.mouse.down();
+  await page.mouse.move(to, y, { steps: 10 });
+  await page.mouse.up();
+}
+
+function expectSamePicture(a, b, { left, top }) {
+  for (let y = top; y < top + 2 * PATCH; y++) {
+    const start = (y * a.image.width + left) * 4;
+    const row = ({ image }) => image.data.subarray(start, start + 2 * PATCH * 4);
+    assert.ok(row(a).equals(row(b)), "the picture after a reset is different");
+  }
 }
 
 // Runs before the page. It records every way to read from the GPU, keeps the
@@ -391,6 +419,34 @@ async function expectFilmError(name, server, file, reason, { fail, allowedErrors
   await context.close();
 }
 
+// Change both sliders with only the keyboard. Nothing has the focus when the
+// page opens, so Tab goes through the controls in order.
+async function expectKeyboard(origin) {
+  const { context, page } = await openContext();
+  await page.goto(origin);
+  await filmStatus(page, "Film ready");
+  await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+  await expectFilm(page, "keyboard-start", COLORS.png, 0);
+  const press = async (key, times) => {
+    for (let i = 0; i < times; i++) {
+      await page.keyboard.press(key);
+      // egui moves the focus once per frame.
+      await page.waitForTimeout(100);
+    }
+  };
+  // The film exposure slider comes after the button that opens photos.
+  await press("Tab", 2);
+  await press("ArrowRight", 10);
+  await expectFilm(page, "keyboard-film", COLORS.png, 1);
+  // Next are its value and its reset button, then the print exposure slider.
+  await press("Tab", 3);
+  await press("ArrowRight", 10);
+  const status = await filmStatus(page, /Picture at \+1\.0 EV, print exposure 1\.[1-9]/);
+  console.log(`Keyboard: ${status}`);
+  await screenshot(page, "keyboard-print");
+  await context.close();
+}
+
 // Serve a copy of the site after `change` has changed its data directory.
 async function serveChanged(name, change) {
   const site = join(files, name);
@@ -508,9 +564,9 @@ try {
   // as in the CPU engine.
   for (const [picture, ev] of [[bright, 5], [dark, -5]]) {
     let moved = 0;
-    for (const [i, color] of COLORS.png.film[ev].entries()) {
+    for (const [i, color] of COLORS.png.film[`${ev} 1`].entries()) {
       for (const [c, value] of color.entries()) {
-        const change = value - COLORS.png.film[0][i][c];
+        const change = value - COLORS.png.film["0 1"][i][c];
         if (Math.abs(change) < 5) continue;
         const shown = picture.actual[i][c] - first.actual[i][c];
         assert.equal(Math.sign(shown), Math.sign(change), `wrong direction at ${ev} EV`);
@@ -523,11 +579,34 @@ try {
 
   await page.mouse.click(RESET.x, RESET.y);
   const reset = await expectFilm(page, "film-png-reset", COLORS.png, 0, place);
-  for (let y = place.top; y < place.top + 2 * PATCH; y++) {
-    const start = (y * first.image.width + place.left) * 4;
-    const row = ({ image }) => image.data.subarray(start, start + 2 * PATCH * 4);
-    assert.ok(row(reset).equals(row(first)), "the picture after a reset is different");
-  }
+  expectSamePicture(reset, first, place);
+
+  // Print exposure. The gray patch must get darker at 2 and lighter at 0.5, as
+  // the page's help says.
+  await drag(page, printX(1), printX(2), PRINT_SLIDER.y);
+  const darker = await expectFilm(page, "film-png-print-2", COLORS.png, 0, place, 2);
+  await drag(page, printX(2), printX(0.5), PRINT_SLIDER.y);
+  const lighter = await expectFilm(page, "film-png-print-0.5", COLORS.png, 0, place, 0.5);
+  const gray = ({ actual }) => actual[3].reduce((sum, value) => sum + value) / 3;
+  const grays = [lighter, first, darker].map(gray);
+  console.log(`Gray at print exposure 0.5, 1 and 2: ${grays.map((v) => v.toFixed(1)).join(", ")}`);
+  assert.ok(grays[0] - grays[1] >= GRAY_CHANGE, "print exposure 0.5 is not clearly lighter");
+  assert.ok(grays[1] - grays[2] >= GRAY_CHANGE, "print exposure 2 is not clearly darker");
+  await page.mouse.click(PRINT_RESET.x, PRINT_RESET.y);
+  const printReset = await expectFilm(page, "film-png-print-reset", COLORS.png, 0, place);
+  expectSamePicture(printReset, first, place);
+
+  // Change both, without waiting for a picture in between.
+  await drag(page, SLIDER.x, SLIDER.x + 200, SLIDER.y);
+  await drag(page, printX(1), printX(2), PRINT_SLIDER.y);
+  await expectFilm(page, "film-png-both", COLORS.png, 5, place, 2);
+  // Each button resets only its own slider.
+  await page.mouse.click(RESET.x, RESET.y);
+  await expectFilm(page, "film-png-film-reset", COLORS.png, 0, place, 2);
+  await page.mouse.click(PRINT_RESET.x, PRINT_RESET.y);
+  const bothReset = await expectFilm(page, "film-png-both-reset", COLORS.png, 0, place);
+  expectSamePicture(bothReset, first, place);
+
   const { renders, mostRunning } = await page.evaluate(() => gpuWatch);
   console.log(`${renders - rendersBefore} pictures after the quick drag began`);
   assert.equal(mostRunning, 1, "more than one picture was being rendered");
@@ -535,14 +614,17 @@ try {
   await openFile(page, "colors.tif", tiffPhoto, "colors.tif: 256 × 256");
   await expectFilm(page, "film-tiff", COLORS.tiff, 0);
 
+  await expectKeyboard(origin);
+
   const damaged = pngPhoto.subarray(0, pngPhoto.length / 2);
   console.log(await openFile(page, "damaged.png", damaged, "Could not open damaged.png"));
   let shown = false;
   for (let attempt = 0; attempt < 20 && !shown; attempt++) {
     const image = await screenshot(page, "damaged");
-    const film = COLORS.png.film[0].concat(COLORS.tiff.film[0]);
+    const film = COLORS.png.film["0 1"].concat(COLORS.tiff.film["0 1"]);
     const colors = PNG_COLORS.concat(TIFF_COLORS, film);
-    const photo = colors.some((color) => find(image, color).count > PATCH);
+    // Gray text has some pixels of the same colors, but a patch has far more.
+    const photo = colors.some((color) => find(image, color).count > (PATCH * PATCH) / 10);
     shown = find(image, ERROR_FILL).count > 1000 && !photo;
     if (!shown) await page.waitForTimeout(250);
   }
@@ -553,7 +635,7 @@ try {
   console.log(await openFile(page, "photo.dng", tiffPhoto, "RAW photos are not supported yet"));
   const badProfile = tiff(2 * PATCH, 2 * PATCH, proPhotoPatches, Buffer.from("not a profile."));
   console.log(await openFile(page, "profile.tif", badProfile, "color profile could not be used"));
-  await filmStatus(page, "Picture at +0.0 EV");
+  await filmStatus(page, pictureAt(0));
   // The warning is above the photo, so the photo is lower.
   await expectFilm(page, "film-tiff-warning", COLORS.tiff, 0);
 
@@ -570,18 +652,22 @@ try {
   });
   const opening = Date.now();
   console.log(await openFile(page, "scene.png", scene, "scene.png: 1600 × 1250"));
-  console.log(await filmStatus(page, "Picture at +0.0 EV"));
+  console.log(await filmStatus(page, pictureAt(0)));
   console.log(`2 MP PNG, from choosing the file to the film picture: ${Date.now() - opening} ms`);
   await page.waitForTimeout(500);
-  await screenshot(page, "scene-0");
-  for (const ev of [1, -1]) {
+  await screenshot(page, "scene-print-1");
+  for (const print of [2, 0.5]) {
     const changing = Date.now();
-    await setExposure(page, ev);
-    console.log(await filmStatus(page, `Picture at ${ev < 0 ? "" : "+"}${ev}.0 EV`));
-    console.log(`2 MP, from changing the exposure to the new picture: ${Date.now() - changing} ms`);
+    await page.mouse.click(printX(print), PRINT_SLIDER.y);
+    console.log(await filmStatus(page, pictureAt(0, print)));
+    console.log(`2 MP, from changing print exposure to the new picture: ${Date.now() - changing} ms`);
     await page.waitForTimeout(500);
-    await screenshot(page, `scene-${ev}`);
+    await screenshot(page, `scene-print-${print}`);
   }
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.waitForTimeout(1000);
+  await screenshot(page, "small-window");
+  await page.setViewportSize({ width: 1000, height: 800 });
 
   assert.deepEqual(await page.evaluate(() => gpuWatch.readbacks), [], "the page read from the GPU");
 
