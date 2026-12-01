@@ -25,8 +25,8 @@ The corpus checks that decoded input is repeatable with one and four threads.
 It reports the known X-Trans repeatability error if it occurs. The portrait
 sample checks the orientation tag separately from pixel dimensions.
 
-The LibRaw comparison first checks that the two decoders agree on the sensor
-samples in the crop. Both then compare in camera RGB with no output color
+The LibRaw comparison checks alignment using the sensor samples. It reports
+crop offsets and differences in sensor values before comparing demosaicing. Both then compare in camera RGB with no output color
 matrix. The per-channel fit measures gain and black-level differences
 separately from spatial differences. The reported RGB residuals are
 diagnostic because the decoders use different interpolation methods.

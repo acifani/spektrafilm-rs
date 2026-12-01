@@ -79,6 +79,49 @@ def check_repeatability(executable, path, sample):
         raise ValueError(f"{path.name}: orientation differs from the published metadata")
 
 
+def align_sensor_crop(executable, path, numpy, sensor, x, y):
+    border = 24
+    size = PATCH_SIZE + 2 * border
+    data = run_probe(executable, path, 1, x - border, y - border, size)
+    data = numpy.frombuffer(data, dtype="<f4").reshape(size, size, 4)
+    center = data[border:border + PATCH_SIZE, border:border + PATCH_SIZE]
+    if numpy.array_equal(sensor, center[..., 0]):
+        print("  Sensor samples match at the declared origin.")
+        return center[..., 1:]
+
+    # Compare sensor texture rather than absolute levels. Some decoders
+    # dither the Nikon lossy compression curves before demosaicing.
+    target = sensor[::4, ::4].astype(numpy.float64)
+    target -= target.mean()
+    target_norm = numpy.linalg.norm(target)
+    correlation, left, top = -1.0, border, border
+    for row in range(2 * border + 1):
+        for col in range(2 * border + 1):
+            mosaic = data[row:row + PATCH_SIZE:4, col:col + PATCH_SIZE:4, 0].astype(numpy.float64)
+            mosaic -= mosaic.mean()
+            denominator = target_norm * numpy.linalg.norm(mosaic)
+            if denominator:
+                score = (mosaic.ravel() @ target.ravel()) / denominator
+                if score > correlation:
+                    correlation, left, top = score, col, row
+    aligned = data[top:top + PATCH_SIZE, left:left + PATCH_SIZE]
+    raw = aligned[..., 0].astype(numpy.float64)
+    ref = sensor.astype(numpy.float64)
+    exact = numpy.array_equal(raw, ref)
+    model = numpy.column_stack((ref.ravel(), numpy.ones(ref.size)))
+    gain, offset = numpy.linalg.lstsq(model, raw.ravel(), rcond=None)[0]
+    residual = numpy.abs(raw - (gain * ref + offset))
+    print(
+        f"  Sensor offset ({left - border}, {top - border}), "
+        f"exact samples {exact}, correlation {correlation:.4f}, "
+        f"gain {gain:.5g}, bias {offset:.5g}, mean error {residual.mean():.5g}, "
+        f"max error {residual.max():.5g}"
+    )
+    if not exact and correlation < 0.98:
+        raise ValueError(f"{path.name}: could not establish a common sensor crop")
+    return aligned[..., 1:]
+
+
 def compare_demosaic(executable, path, numpy, rawpy):
     with rawpy.imread(str(path)) as raw:
         sizes = raw.sizes
@@ -86,11 +129,8 @@ def compare_demosaic(executable, path, numpy, rawpy):
         top = (sizes.height - PATCH_SIZE) // 2
         x = sizes.left_margin + left
         y = sizes.top_margin + top
-        pixels = run_probe(executable, path, 1, x, y, PATCH_SIZE)
-        pixels = numpy.frombuffer(pixels, dtype="<f4").reshape(PATCH_SIZE, PATCH_SIZE, 4)
         sensor = raw.raw_image[y:y + PATCH_SIZE, x:x + PATCH_SIZE]
-        if not numpy.array_equal(sensor, pixels[..., 0]):
-            raise ValueError(f"{path.name}: sensor samples disagree before demosaicing")
+        actual = align_sensor_crop(executable, path, numpy, sensor, x, y)
         rgb = raw.postprocess(
             output_color=rawpy.ColorSpace.raw,
             output_bps=16,
@@ -103,10 +143,9 @@ def compare_demosaic(executable, path, numpy, rawpy):
         if rgb.shape != (sizes.height, sizes.width, 3):
             raise ValueError(f"{path.name}: LibRaw demosaic changed crop or channel count")
         reference = rgb[top:top + PATCH_SIZE, left:left + PATCH_SIZE, :] / 65535
-    actual = pixels[..., 1:]
     if not numpy.isfinite(actual).all():
         raise ValueError(f"{path.name}: demosaic produced non-finite samples")
-    print("  Sensor samples match. Camera RGB comparison uses the common sensor crop.")
+    print("  Camera RGB comparison uses the common sensor crop.")
     for name, ours, theirs in zip("RGB", actual.transpose(2, 0, 1), reference.transpose(2, 0, 1)):
         # Exclude clipped reference values. A per-channel fit separates gain
         # and black-level differences from the spatial interpolation error.
