@@ -6,8 +6,8 @@ import { PNG } from "pngjs";
 
 const sample = { x: 320, y: 320, width: 16, height: 16 };
 
-async function sampleRed(page) {
-  const image = PNG.sync.read(await page.screenshot({ clip: sample, timeout: 5000 }));
+async function sampleRed(page, timeout = 15000) {
+  const image = PNG.sync.read(await page.screenshot({ clip: sample, timeout }));
   let red = 0;
   for (let i = 0; i < image.data.length; i += 4) red += image.data[i];
   return red / (sample.width * sample.height);
@@ -17,19 +17,20 @@ async function sampleRed(page) {
 // Keep both bounds on the interval rather than reporting a precise frame time.
 async function untilVisible(page, action, matches) {
   const start = performance.now();
+  const deadline = start + 90000;
   await action();
   const actionEnd = performance.now();
   let earliest = 0;
-  while (performance.now() - start < 60000) {
+  while (performance.now() < deadline) {
     const captureStart = performance.now();
-    if (matches(await sampleRed(page))) {
+    if (matches(await sampleRed(page, Math.max(1, deadline - captureStart)))) {
       return { earliestMs: earliest, latestMs: performance.now() - start };
     }
     earliest = Math.max(0, captureStart - actionEnd);
     await delay(10);
   }
   const messages = await page.locator("#message, #status, #film-status").allTextContents();
-  throw new Error(`The expected preview was not visible within 60 seconds. ${messages.join(" ")}`);
+  throw new Error(`The expected preview was not visible within 90 seconds. ${messages.join(" ")}`);
 }
 
 async function calibrate(browser) {
