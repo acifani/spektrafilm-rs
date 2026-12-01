@@ -6,7 +6,7 @@ Run the synthetic tests from the repository root:
 cargo test --locked -p spektrafilm-photo --test raw_demosaic --test raw_calibration
 ```
 
-With Python 3.11 or newer and `rawpy` installed, run the real-file checks:
+With Python 3.11 or newer and `rawpy` installed, run the full suite:
 
 ```sh
 python3 crates/spektrafilm-photo/tests/raw_corpus/check.py
@@ -17,7 +17,11 @@ the files under `target/raw-corpus`. The catalog lists the license and source
 for each sample. Use `--download-only` to verify the downloads without building
 or decoding anything.
 
-The command checks that decoded input is repeatable with one and four threads.
+The command runs the synthetic and desktop tests before decoding the
+downloaded files. The desktop test uses a synthetic DNG with a portrait
+orientation tag. It marks the missing rotation as an expected failure.
+
+The corpus checks that decoded input is repeatable with one and four threads.
 It reports the known X-Trans repeatability error if it occurs. The portrait
 sample checks the orientation tag separately from pixel dimensions.
 

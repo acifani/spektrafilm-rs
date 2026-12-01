@@ -123,7 +123,11 @@ def compare_demosaic(executable, path, numpy, rawpy):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=CACHE)
-    parser.add_argument("--download-only", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--download-only", action="store_true")
+    modes.add_argument(
+        "--corpus-only", action="store_true", help="skip the synthetic and desktop tests",
+    )
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
     samples = json.loads((HERE / "samples.json").read_text())
@@ -136,13 +140,12 @@ def main():
     import numpy
     import rawpy
 
-    subprocess.run(
-        [
-            "cargo", "test", "--locked", "--release", "-p", "spektrafilm-photo",
-            "--test", "raw_demosaic", "--test", "raw_calibration",
-        ],
-        cwd=ROOT, check=True,
-    )
+    if not args.corpus_only:
+        for arguments in (
+            ["-p", "spektrafilm-photo", "--test", "raw_demosaic", "--test", "raw_calibration"],
+            ["-p", "spektrafilm-gui", "photo_loading_tests::raw_file_loads_upright"],
+        ):
+            subprocess.run(["cargo", "test", "--locked", *arguments], cwd=ROOT, check=True)
     print(f"Independent decoder: LibRaw {rawpy.libraw_version}", flush=True)
     executable = build_probe()
     failures = []

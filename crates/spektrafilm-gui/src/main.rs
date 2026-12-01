@@ -2353,6 +2353,28 @@ mod photo_loading_tests {
     }
 
     #[test]
+    #[should_panic(expected = "portrait RAW was opened sideways")]
+    fn raw_file_loads_upright() {
+        let path = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/portrait-bayer.dng"
+        ));
+        let photo = load_photo(path).unwrap();
+        assert_eq!(photo.orientation, spektrafilm_photo::Orientation::Rotate270);
+        assert_eq!((photo.image.width, photo.image.height), (32, 24));
+
+        let mut app = app();
+        app.load_image_from_path(path);
+        assert_eq!(app.image_path.as_deref(), Some(path), "{}", app.status);
+        let image = app.image.as_ref().unwrap();
+        assert_eq!(
+            (image.width, image.height),
+            (24, 32),
+            "portrait RAW was opened sideways"
+        );
+    }
+
+    #[test]
     fn unprofiled_tiff_has_same_linear_prophoto_color_after_raw_file() {
         let fixtures = Fixtures::new();
         let mut app = app();

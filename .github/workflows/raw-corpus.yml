@@ -40,4 +40,4 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq gfortran
           python -m pip install rawpy==0.28.0
-      - run: python -u crates/spektrafilm-photo/tests/raw_corpus/check.py
+      - run: python -u crates/spektrafilm-photo/tests/raw_corpus/check.py --corpus-only
