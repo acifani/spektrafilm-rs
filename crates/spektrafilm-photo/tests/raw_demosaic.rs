@@ -104,20 +104,17 @@ fn demosaic(raw: &RawImage, pool: &ThreadPool) -> Vec<[f32; 3]> {
     image.data
 }
 
-fn mean_errors(pixels: &[[f32; 3]], cfa: &CFA, scene: &Scene) -> [f32; 3] {
+fn accuracy_failure(pixels: &[[f32; 3]], cfa: &CFA, scene: &Scene) -> Option<String> {
     // Compare the interior so the metric does not depend on border padding.
     let margin = 6;
     let mut error = [0.0; 3];
+    let mut changed_samples = 0;
     for row in margin..HEIGHT - margin {
         for col in margin..WIDTH - margin {
             let actual = pixels[row * WIDTH + col];
             let expected = (scene.pixel)(row, col);
             let measured = cfa.color_at(row, col);
-            assert_eq!(
-                actual[measured], expected[measured],
-                "{} at ({row}, {col})",
-                scene.name
-            );
+            changed_samples += usize::from(actual[measured] != expected[measured]);
             for (sum, (actual, expected)) in error.iter_mut().zip(actual.into_iter().zip(expected))
             {
                 assert!(actual.is_finite(), "{} at ({row}, {col})", scene.name);
@@ -126,16 +123,13 @@ fn mean_errors(pixels: &[[f32; 3]], cfa: &CFA, scene: &Scene) -> [f32; 3] {
         }
     }
     let count = ((WIDTH - 2 * margin) * (HEIGHT - 2 * margin)) as f32;
-    error.map(|sum| sum / count)
-}
-
-fn assert_accuracy(errors: [f32; 3], scene: &Scene) {
-    assert!(
-        errors.iter().all(|&error| error <= scene.max_mean_error),
-        "{}: mean errors in RGB are {errors:?} (limit {})",
-        scene.name,
-        scene.max_mean_error,
-    );
+    let mean = error.map(|sum| sum / count);
+    (changed_samples != 0 || mean.iter().any(|&error| error > scene.max_mean_error)).then(|| {
+        format!(
+            "{}: {changed_samples} changed sensor samples, RGB mean errors {mean:?} (limit {})",
+            scene.name, scene.max_mean_error
+        )
+    })
 }
 
 #[test]
@@ -146,7 +140,9 @@ fn bayer_demosaic_matches_synthetic_scenes_and_is_repeatable() {
     for scene in SCENES {
         let raw = mosaic(&cfa, &scene);
         let reference = demosaic(&raw, &single);
-        assert_accuracy(mean_errors(&reference, &cfa, &scene), &scene);
+        if let Some(failure) = accuracy_failure(&reference, &cfa, &scene) {
+            panic!("{failure}");
+        }
         for (threads, pool) in [(1, &single), (4, &parallel)] {
             for _ in 0..3 {
                 let repeated = demosaic(&raw, pool);
@@ -175,9 +171,7 @@ fn x_trans_demosaic_matches_synthetic_scenes() {
         .iter()
         .filter_map(|scene| {
             let decoded = demosaic(&mosaic(&cfa, scene), &single);
-            let errors = mean_errors(&decoded, &cfa, scene);
-            (errors.iter().any(|&error| error > scene.max_mean_error))
-                .then_some((scene.name, errors))
+            accuracy_failure(&decoded, &cfa, scene)
         })
         .collect::<Vec<_>>();
     assert!(
