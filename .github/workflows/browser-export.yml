@@ -1,0 +1,103 @@
+name: Browser export benchmark
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/browser-export.yml
+      - crates/spektrafilm-refs/examples/browser_export.rs
+      - crates/spektrafilm-web/browser-test/export/**
+  workflow_dispatch:
+    inputs:
+      extended:
+        type: boolean
+        default: false
+        description: Include macOS Chrome, Edge and Playwright WebKit
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-export-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: browser-export-linux-${{ hashFiles('Cargo.lock') }}
+          restore-keys: browser-export-linux-
+      - name: Build the reference and browser worker
+        env:
+          OPENBLAS_TARGET: haswell
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran
+          nightly=nightly-2026-11-15
+          rustup toolchain install "$nightly" --profile minimal --component rust-src --target wasm32-unknown-unknown
+          mkdir -p target/browser-export/{single,threaded}
+          cargo run --locked --release -p spektrafilm-refs --features precision-f64 --example browser_export -- target/browser-export/repeatable.f64
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          bindgen="$RUNNER_TEMP/$name/wasm-bindgen"
+          build_worker() {
+            local mode="$1" features="$2"
+            cargo +"$nightly" build --locked --release --target wasm32-unknown-unknown \
+              -p spektrafilm-refs --features "$features" --example browser_export -Z build-std=panic_abort,std
+            "$bindgen" --target web --no-typescript --out-dir "target/browser-export/$mode" \
+              target/wasm32-unknown-unknown/release/examples/browser_export.wasm
+          }
+          build_worker single precision-f64
+          # wasm-bindgen reserves space for thread IDs using the heap base.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='
+            -C target-feature=+atomics,+bulk-memory
+            -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296
+            -C link-arg=--import-memory -C link-arg=--export=__heap_base
+            -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size
+            -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base'
+          build_worker threaded precision-f64,browser-export-threads
+          cp crates/spektrafilm-web/browser-test/export/worker.js target/browser-export/
+          printf '<!doctype html><meta charset="utf-8"><title>Browser export benchmark</title>\n' > target/browser-export/index.html
+          cp --parents data/profiles/kodak_gold_200.json data/profiles/kodak_portra_endura.json data/filters/neutral_print_filters.json data/luts/spectral_upsampling/irradiance_xy_tc.npy target/browser-export/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-export
+          path: target/browser-export
+  browser:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.extended && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        browser: ${{ fromJSON(inputs.extended && '["chrome","msedge","webkit"]' || '["chrome"]') }}
+        exclude:
+          - { os: ubuntu-latest, browser: msedge }
+          - { os: ubuntu-latest, browser: webkit }
+          - { os: windows-latest, browser: webkit }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-export
+          path: target/browser-export
+      - name: Install browser test dependencies
+        working-directory: crates/spektrafilm-web/browser-test
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright-core install ${{ matrix.browser }}
+      - name: Run the browser export benchmark
+        run: node crates/spektrafilm-web/browser-test/export/benchmark.mjs target/browser-export target/browser-export-results ${{ matrix.browser }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-export-${{ matrix.os }}-${{ matrix.browser }}
+          path: target/browser-export-results
