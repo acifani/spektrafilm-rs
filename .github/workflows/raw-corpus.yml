@@ -1,0 +1,52 @@
+name: RAW corpus
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/raw-corpus.yml"
+      - "crates/spektrafilm-photo/examples/raw_corpus_probe.rs"
+      - "crates/spektrafilm-photo/tests/raw_corpus/**"
+      - "crates/spektrafilm-photo/tests/raw_calibration.rs"
+      - "crates/spektrafilm-photo/src/raw.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raw-corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  OPENBLAS_TARGET: haswell
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: raw-corpus-haswell-${{ hashFiles('Cargo.lock') }}
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gfortran
+          python -m pip install rawpy==0.28.0
+      - run: cargo build --locked --release -p spektrafilm-photo --example raw_corpus_probe
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: raw-corpus-haswell-${{ hashFiles('Cargo.lock') }}
+      - run: python -u crates/spektrafilm-photo/tests/raw_corpus/check.py --corpus-only

@@ -24,3 +24,7 @@ rawler = { version = "0.7", optional = true }
 [[test]]
 name = "loading"
 required-features = ["raw"]
+
+[[example]]
+name = "raw_corpus_probe"
+required-features = ["raw"]

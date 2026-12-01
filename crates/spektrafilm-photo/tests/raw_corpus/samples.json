@@ -1,0 +1,51 @@
+[
+  {
+    "file": "fujifilm-x-t5-lossless.raf",
+    "camera": "Fujifilm X-T5",
+    "sensor": "X-Trans",
+    "url": "https://raw.pixls.us/getfile.php/6122/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "b2a067e7fda16338f15c2532caa12b238b2415dc1c75a96a6d24d3445cfd0ae3"
+  },
+  {
+    "file": "fujifilm-x-t5-lossy.raf",
+    "camera": "Fujifilm X-T5",
+    "sensor": "X-Trans",
+    "url": "https://raw.pixls.us/getfile.php/6123/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "cddd7ae0c43f9280876e5fdcbdf8878718972ebd3d034d8affc8cfc6752d33dc"
+  },
+  {
+    "file": "fujifilm-x-t30-ii.raf",
+    "camera": "Fujifilm X-T30 II",
+    "sensor": "X-Trans",
+    "url": "https://raw.pixls.us/getfile.php/5064/nice/Fujifilm%20-%20X-T30%20II%20-%2014bit%2014bit%20compressed%20%283%3A2%29.RAF",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "5e2678038377cc7f146ceb7693c08535fa1af162cec705d06b0446c3d3017d47"
+  },
+  {
+    "file": "nikon-d80.dng",
+    "camera": "Nikon D80",
+    "sensor": "Bayer",
+    "url": "https://raw.pixls.us/getfile.php/1988/nice/Nikon%20-%20D80%20-%2016bit%20%283%3A2%29.dng",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "5095ca264e763624cd3aa62940286dd1bcff4504eefa1ce61cbb72f50f8426bb"
+  },
+  {
+    "file": "nikon-d40.nef",
+    "camera": "Nikon D40",
+    "sensor": "Bayer",
+    "url": "https://raw.pixls.us/getfile.php/3618/nice/Nikon%20-%20D40%20-%2012bit%2012bit%20compressed%20%28Lossy%20%28type%201%29%29%20%283%3A2%29.NEF",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "44e88bc77b7a531b22647bcd07b9393c4568062e8f0906d3bbdecb42fbe29e03"
+  },
+  {
+    "file": "fujifilm-x-a3-portrait.raf",
+    "camera": "Fujifilm X-A3",
+    "sensor": "Bayer",
+    "url": "https://raw.pixls.us/getfile.php/1371/nice/Fujifilm%20-%20X-A3%20-%2014bit%2014bit%20uncompressed%20%283%3A2%29.RAF",
+    "license": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "sha256": "4187cb5caa72320a74e9b4355db01e8e21edd43f3084873f9b9b67169d8d4ad8",
+    "orientation": 8
+  }
+]
