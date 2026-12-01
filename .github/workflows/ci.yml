@@ -136,6 +136,8 @@ jobs:
     name: Web page
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      browser-survey: ${{ steps.check.outputs.edge }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -163,6 +165,11 @@ jobs:
           export PATH="$RUNNER_TEMP/$name:$PATH"
           node crates/spektrafilm-web/web.mjs build
           node crates/spektrafilm-web/web.mjs build --software-gpu
+      - if: steps.check.outputs.edge
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-editor
+          path: target/web/site
       - if: steps.check.outputs.code
         name: Test the page in Chrome
         working-directory: crates/spektrafilm-web/browser-test
@@ -187,7 +194,7 @@ jobs:
           name: web-page-edge-screenshots
           path: target/web/screenshots
           if-no-files-found: ignore
-      - if: steps.check.outputs.edge
+      - if: ${{ !cancelled() && steps.check.outputs.edge }}
         name: Measure visible previews in Chrome
         working-directory: crates/spektrafilm-web/browser-test
         run: npm test -- --measure
@@ -196,6 +203,36 @@ jobs:
         with:
           name: web-preview-timing
           path: target/web/screenshots/preview-timing.json
+          if-no-files-found: ignore
+
+  browser-survey:
+    name: ${{ matrix.browser }} on ${{ matrix.os }}
+    needs: web
+    if: ${{ !cancelled() && needs.web.outputs.browser-survey }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+        browser: [chrome, msedge]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-editor
+          path: target/web/site
+      - working-directory: crates/spektrafilm-web/browser-test
+        env:
+          SPEKTRAFILM_BROWSER: ${{ matrix.browser }}
+        run: |
+          npm ci --no-audit --no-fund
+          npm test -- --probe
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-${{ matrix.os }}-${{ matrix.browser }}
+          path: target/web/screenshots
           if-no-files-found: ignore
 
   # Slower checks run after a merge, so they do not hold up pull requests.

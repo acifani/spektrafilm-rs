@@ -18,13 +18,14 @@ async function sampleRed(page) {
 async function untilVisible(page, action, matches) {
   const start = performance.now();
   await action();
+  const actionEnd = performance.now();
   let earliest = 0;
   while (performance.now() - start < 60000) {
-    const captureStart = performance.now() - start;
+    const captureStart = performance.now();
     if (matches(await sampleRed(page))) {
       return { earliestMs: earliest, latestMs: performance.now() - start };
     }
-    earliest = captureStart;
+    earliest = Math.max(0, captureStart - actionEnd);
     await delay(10);
   }
   const messages = await page.locator("#message, #status, #film-status").allTextContents();
@@ -42,9 +43,8 @@ async function calibrate(browser) {
     });
     assert.equal(await sampleRed(page), 0);
     const interval = await untilVisible(page, () => page.mouse.click(10, 10), (red) => red === 255);
-    assert.ok(interval.latestMs >= 250, "the capture did not wait for the known visual delay");
-    assert.ok(interval.latestMs < 5000, "capture timing could not resolve the known visual delay");
-    return { delayMs: 250, ...interval };
+    assert.ok(interval.earliestMs <= 250 && interval.latestMs >= 250, "the bounds missed the known delay");
+    return { delayMs: 250, ...interval, intervalWidthMs: interval.latestMs - interval.earliestMs };
   } finally {
     await page.close();
   }
@@ -74,7 +74,7 @@ function percentiles(samples) {
   return { count: samples.length, median: interval(0.5), p95: interval(0.95), samples };
 }
 
-export async function measure({ browser, channel, origin, png, printX, printY, save }) {
+export async function measure({ browser, channel, origin, png, printX, printY, hardware, save }) {
   const report = {
     machine: {
       platform: process.platform,
@@ -124,7 +124,8 @@ export async function measure({ browser, channel, origin, png, printX, printY, s
         );
         photo.firstEdit = percentiles([await change(2)]);
         const repeats = [];
-        for (const value of [1, 2, 1, 2, 1]) repeats.push(await change(value));
+        const count = hardware ? 60 : 5;
+        for (let i = 0; i < count; i++) repeats.push(await change(i % 2 === 0 ? 1 : 2));
         photo.repeatEdits = percentiles(repeats);
       }
     } catch (error) {
