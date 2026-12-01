@@ -50,7 +50,13 @@ jobs:
               target/wasm32-unknown-unknown/release/examples/browser_export.wasm
           }
           build_worker single precision-f64
-          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-C target-feature=+atomics,+bulk-memory -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base'
+          # wasm-bindgen reserves space for thread IDs using the heap base.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='
+            -C target-feature=+atomics,+bulk-memory
+            -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296
+            -C link-arg=--import-memory -C link-arg=--export=__heap_base
+            -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size
+            -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base'
           build_worker threaded precision-f64,browser-export-threads
           cp crates/spektrafilm-web/browser-test/export/worker.js target/browser-export/
           printf '<!doctype html><meta charset="utf-8"><title>Browser export benchmark</title>\n' > target/browser-export/index.html
