@@ -43,6 +43,8 @@ self.onmessage = async ({ data: { fullSize, threads } }) => {
     self.postMessage({ result: { threads: session.threads(), checksum } });
   } catch (error) {
     progress("failed");
-    self.postMessage({ result: { error: String(error) } });
+    self.postMessage({
+      result: { error: String(error), stack: error instanceof Error ? error.stack : undefined },
+    });
   }
 };

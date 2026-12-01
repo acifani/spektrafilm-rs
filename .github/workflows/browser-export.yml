@@ -7,6 +7,11 @@ on:
       - crates/spektrafilm-refs/examples/browser_export.rs
       - crates/spektrafilm-web/browser-test/export/**
   workflow_dispatch:
+    inputs:
+      extended:
+        type: boolean
+        default: false
+        description: Include macOS Chrome, Edge and Playwright WebKit
 
 permissions:
   contents: read
@@ -70,13 +75,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, browser: chrome }
-          - { os: windows-latest, browser: chrome }
-          - { os: windows-latest, browser: msedge }
-          - { os: macos-latest, browser: chrome }
-          - { os: macos-latest, browser: msedge }
-          - { os: macos-latest, browser: webkit }
+        os: ${{ fromJSON(inputs.extended && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        browser: ${{ fromJSON(inputs.extended && '["chrome","msedge","webkit"]' || '["chrome"]') }}
+        exclude:
+          - { os: ubuntu-latest, browser: msedge }
+          - { os: ubuntu-latest, browser: webkit }
+          - { os: windows-latest, browser: webkit }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
