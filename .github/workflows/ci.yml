@@ -187,6 +187,16 @@ jobs:
           name: web-page-edge-screenshots
           path: target/web/screenshots
           if-no-files-found: ignore
+      - if: steps.check.outputs.edge
+        name: Measure visible previews in Chrome
+        working-directory: crates/spektrafilm-web/browser-test
+        run: npm test -- --measure
+      - if: always() && steps.check.outputs.edge
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-preview-timing
+          path: target/web/screenshots/preview-timing.json
+          if-no-files-found: ignore
 
   # Slower checks run after a merge, so they do not hold up pull requests.
   after-merge:

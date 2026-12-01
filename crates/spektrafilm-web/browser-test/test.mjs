@@ -13,6 +13,7 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 
 import { dataFiles, serve, siteDirectory } from "../web.mjs";
+import { measure } from "./measure.mjs";
 
 // The photo colors, and the film colors that the CPU engine makes from them. A
 // test in src/film.rs checks this file.
@@ -44,15 +45,17 @@ const software = await serve(siteDirectory(true), 0);
 const address = (server, host = "127.0.0.1") => `http://${host}:${server.address().port}`;
 
 const channel = process.env.SPEKTRAFILM_BROWSER ?? "chrome";
+const measuring = process.argv.includes("--measure");
+const hardware = measuring && process.env.SPEKTRAFILM_HARDWARE === "1";
 const browser = await chromium.launch({
   channel,
-  args: [
+  headless: !hardware,
+  args: hardware ? [] : [
     // Together, these options give Chrome a software WebGPU adapter, and
     // screenshots include what it draws.
     "--enable-unsafe-webgpu",
     "--ignore-gpu-blocklist",
-    "--enable-features=Vulkan",
-    "--use-vulkan=swiftshader",
+    ...(process.platform === "linux" ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader"] : []),
     "--use-angle=swiftshader",
     "--use-webgpu-adapter=swiftshader",
     // Nothing outside this computer can be reached. insecure.test is this
@@ -460,7 +463,7 @@ async function serveChanged(name, change) {
 }
 const changedServers = [];
 
-try {
+async function test() {
   console.log(`Chrome ${browser.version()}`);
 
   // Every other check needs a real software adapter, so this one comes first.
@@ -734,6 +737,27 @@ try {
     allowedErrors: [/^Failed to load resource: net::ERR_CONNECTION_FAILED/],
   });
   console.log("All browser tests passed");
+}
+
+try {
+  if (measuring) {
+    await measure({
+      browser,
+      channel,
+      origin: address(hardware ? normal : software),
+      png,
+      printX,
+      printY: PRINT_SLIDER.y,
+      save: (report) => {
+        report.requestedGpu = hardware ? "hardware" : "software";
+        const json = JSON.stringify(report, null, 2);
+        writeFileSync(join(screenshots, "preview-timing.json"), `${json}\n`);
+        console.log(json);
+      },
+    });
+  } else {
+    await test();
+  }
 } finally {
   await browser.close();
   normal.close();
