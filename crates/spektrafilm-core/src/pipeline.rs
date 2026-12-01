@@ -413,11 +413,23 @@ impl Pipeline {
     }
 
     pub fn process(&self, image: ImageBuf, backend: &dyn ComputeBackend) -> ImageBuf {
+        self.process_with_stage_observer(image, backend, |_| {})
+    }
+
+    /// Calls the observer as each separate stage starts. A backend with a
+    /// resident film chain can process several stages in one call.
+    pub fn process_with_stage_observer(
+        &self,
+        image: ImageBuf,
+        backend: &dyn ComputeBackend,
+        mut observe: impl FnMut(&'static str),
+    ) -> ImageBuf {
         // Working-resolution rescale (io.upscale_factor) — mirrors Python's
         // ResizingService.crop_and_rescale. Done first so the whole pipeline
         // (and the diffusion-filter kernel size, which scales with the image)
         // runs at the chosen resolution. pixel_size_um is derived per-stage
         // from the image dims, so it follows automatically.
+        observe("rescale");
         let t = StageTimer::start();
         let image = self.rescale_working(&image).unwrap_or(image);
         t.finish("rescale");
@@ -426,6 +438,7 @@ impl Pipeline {
         // Scanner B&W/slide exposure correction (no-op unless scanner
         // white/black correction is on for a slide or print scan). Computed
         // up front so both the GPU-resident and per-stage paths share it.
+        observe("color_reference");
         let t = StageTimer::start();
         let color_ref = crate::color_reference::ColorReference::compute(
             &self.film,
@@ -457,6 +470,7 @@ impl Pipeline {
             }
         }
 
+        observe("filming_expose");
         let t = StageTimer::start();
         let log_raw = stages::filming::expose(
             &image,
@@ -470,6 +484,7 @@ impl Pipeline {
         );
         t.finish("filming_expose");
         dump_if_env("SPEKTRAFILM_DUMP_FILM_LOG_RAW", &log_raw);
+        observe("filming_develop");
         let t = StageTimer::start();
         let filmed = stages::filming::develop(&log_raw, &self.film, &self.params, backend);
         t.finish("filming_develop");
@@ -477,6 +492,7 @@ impl Pipeline {
         dump_if_env("SPEKTRAFILM_DUMP_FILM_DENSITY", &filmed);
 
         if self.params.io.scan_film {
+            observe("scanning");
             let t = StageTimer::start();
             let result = stages::scanning::process(
                 &filmed,
@@ -490,6 +506,7 @@ impl Pipeline {
             tracing::info!("pipeline: scanning complete (film scan)");
             result
         } else {
+            observe("printing");
             let t = StageTimer::start();
             let printed = stages::printing::process_with_calibration(
                 &filmed,
@@ -505,6 +522,7 @@ impl Pipeline {
             t.finish("printing");
             tracing::info!("pipeline: printing complete");
             dump_if_env("SPEKTRAFILM_DUMP_PRINT_DENSITY", &printed);
+            observe("scanning");
             let t = StageTimer::start();
             let result = stages::scanning::process(
                 &printed,

@@ -9,6 +9,10 @@ name = "spektrafilm-refs"
 path = "src/main.rs"
 required-features = ["precision-f64"]
 
+[[example]]
+name = "browser_export"
+required-features = ["precision-f64"]
+
 [features]
 precision-f64 = [
     "dep:clap",
@@ -32,5 +36,6 @@ clap = { workspace = true, optional = true }
 blake3 = "1.8"
 
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
+js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-test = "0.3"

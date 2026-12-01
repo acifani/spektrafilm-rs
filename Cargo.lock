@@ -3895,6 +3895,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
+ "js-sys",
  "rayon",
  "serde",
  "serde_json",
