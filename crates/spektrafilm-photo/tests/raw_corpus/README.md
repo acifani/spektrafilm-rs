@@ -1,0 +1,28 @@
+# RAW decoder checks
+
+Run the synthetic tests from the repository root:
+
+```sh
+cargo test --locked -p spektrafilm-photo --test raw_demosaic --test raw_calibration
+```
+
+With Python 3.11 or newer and `rawpy` installed, run the real-file checks:
+
+```sh
+python3 crates/spektrafilm-photo/tests/raw_corpus/check.py
+```
+
+The command verifies each download against the published SHA-256 and caches
+the files under `target/raw-corpus`. The catalog lists the license and source
+for each sample. Use `--download-only` to verify the downloads without building
+or decoding anything.
+
+The command checks that decoded input is repeatable with one and four threads.
+It reports the known X-Trans repeatability error if it occurs. The portrait
+sample checks the orientation tag separately from pixel dimensions.
+
+The LibRaw comparison first checks that the two decoders agree on the sensor
+samples in the crop. Both then compare in camera RGB with no output color
+matrix. The per-channel fit measures gain and black-level differences
+separately from spatial differences. The reported RGB residuals are
+diagnostic because the decoders use different interpolation methods.

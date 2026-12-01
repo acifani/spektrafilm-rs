@@ -1,0 +1,30 @@
+name: RAW corpus
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/raw-corpus.yml"
+      - "crates/spektrafilm-photo/examples/raw_corpus_probe.rs"
+      - "crates/spektrafilm-photo/tests/raw_corpus/**"
+      - "crates/spektrafilm-photo/tests/raw_calibration.rs"
+      - "crates/spektrafilm-photo/src/raw.rs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: raw-corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install rawpy==0.28.0
+      - run: python -u crates/spektrafilm-photo/tests/raw_corpus/check.py
