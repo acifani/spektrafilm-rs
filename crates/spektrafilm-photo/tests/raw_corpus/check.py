@@ -138,7 +138,7 @@ def main():
 
     subprocess.run(
         [
-            "cargo", "test", "--locked", "-p", "spektrafilm-photo",
+            "cargo", "test", "--locked", "--release", "-p", "spektrafilm-photo",
             "--test", "raw_demosaic", "--test", "raw_calibration",
         ],
         cwd=ROOT, check=True,
