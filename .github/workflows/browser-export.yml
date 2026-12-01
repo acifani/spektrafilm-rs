@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -34,14 +34,24 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq gfortran
-          rustup target add wasm32-unknown-unknown
-          mkdir -p target/browser-export
+          nightly=nightly-2026-11-15
+          rustup toolchain install "$nightly" --profile minimal --component rust-src --target wasm32-unknown-unknown
+          mkdir -p target/browser-export/{single,threaded}
           cargo run --locked --release -p spektrafilm-refs --features precision-f64 --example browser_export -- target/browser-export/repeatable.f64
-          cargo build --locked --release --target wasm32-unknown-unknown -p spektrafilm-refs --features precision-f64 --example browser_export
           version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
           name="wasm-bindgen-$version-x86_64-unknown-linux-musl"
           curl -sSfL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/$name/wasm-bindgen" --target web --no-typescript --out-dir target/browser-export target/wasm32-unknown-unknown/release/examples/browser_export.wasm
+          bindgen="$RUNNER_TEMP/$name/wasm-bindgen"
+          build_worker() {
+            local mode="$1" features="$2"
+            cargo +"$nightly" build --locked --release --target wasm32-unknown-unknown \
+              -p spektrafilm-refs --features "$features" --example browser_export -Z build-std=panic_abort,std
+            "$bindgen" --target web --no-typescript --out-dir "target/browser-export/$mode" \
+              target/wasm32-unknown-unknown/release/examples/browser_export.wasm
+          }
+          build_worker single precision-f64
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-C target-feature=+atomics,+bulk-memory -C link-arg=--shared-memory -C link-arg=--max-memory=4294967296 -C link-arg=--import-memory -C link-arg=--export=__wasm_init_tls -C link-arg=--export=__tls_size -C link-arg=--export=__tls_align -C link-arg=--export=__tls_base'
+          build_worker threaded precision-f64,browser-export-threads
           cp crates/spektrafilm-web/browser-test/export/worker.js target/browser-export/
           printf '<!doctype html><meta charset="utf-8"><title>Browser export benchmark</title>\n' > target/browser-export/index.html
           cp --parents data/profiles/kodak_gold_200.json data/profiles/kodak_portra_endura.json data/filters/neutral_print_filters.json data/luts/spectral_upsampling/irradiance_xy_tc.npy target/browser-export/
@@ -62,7 +72,7 @@ jobs:
           - { os: macos-latest, browser: msedge }
           - { os: macos-latest, browser: webkit }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

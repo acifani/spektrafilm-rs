@@ -1,5 +1,3 @@
-import init, { Export } from "./browser_export.js";
-
 const paths = [
   "data/profiles/kodak_gold_200.json",
   "data/profiles/kodak_portra_endura.json",
@@ -15,28 +13,33 @@ async function load(path) {
 
 let session;
 let reference;
-self.onmessage = async ({ data: { fullSize } }) => {
-  const events = [];
+self.onmessage = async ({ data: { fullSize, threads } }) => {
   const started = performance.now();
   function progress(stage, memory) {
-    const event = { stage, ms: performance.now() - started, wasmBytes: memory?.buffer.byteLength };
-    events.push(event);
-    self.postMessage({ progress: event });
+    self.postMessage({
+      progress: { stage, ms: performance.now() - started, wasmBytes: memory?.buffer.byteLength },
+    });
   }
   try {
     if (!session) {
       progress("load");
-      const [files, native] = await Promise.all([
+      const mode = threads === 1 ? "single" : "threaded";
+      const [wasm, files, native] = await Promise.all([
+        import("./" + mode + "/browser_export.js"),
         Promise.all(paths.map(load)),
         load("repeatable.f64"),
-        init(),
       ]);
-      session = new Export(files);
+      await wasm.default();
+      if (threads > 1) {
+        progress("thread_pool");
+        await wasm.initThreadPool(threads);
+      }
+      session = new wasm.Export(files);
       reference = native;
     }
     const checksum = session.render(fullSize ? undefined : reference, progress);
-    self.postMessage({ result: { events, threads: session.threads(), checksum } });
+    self.postMessage({ result: { threads: session.threads(), checksum } });
   } catch (error) {
-    self.postMessage({ result: { events, error: String(error) } });
+    self.postMessage({ result: { error: String(error) } });
   }
 };

@@ -1,3 +1,4 @@
+#[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 
 use spektrafilm_core::params::{GlareParams, GrainParams};
@@ -5,10 +6,10 @@ use spektrafilm_refs::case::{CaseSpec, find_case};
 
 fn export_case(full_size: bool) -> CaseSpec {
     let mut case = find_case("all_effects_128_4p5").expect("repeatable effects case");
+    case.params.camera.film_format_mm = 35.0;
     if full_size {
         case.width = 7728;
         case.height = 5152;
-        case.params.camera.film_format_mm = 35.0;
         case.params.film_render.grain = GrainParams::default();
         case.params.print_render.glare = GlareParams::default();
     }
@@ -27,6 +28,9 @@ fn main() -> anyhow::Result<()> {
 #[cfg(target_family = "wasm")]
 fn main() {}
 
+#[cfg(all(target_family = "wasm", feature = "browser-export-threads"))]
+pub use wasm_bindgen_rayon::init_thread_pool;
+
 #[cfg(target_family = "wasm")]
 mod browser {
     use std::collections::HashMap;
@@ -39,6 +43,12 @@ mod browser {
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = console, js_name = error)]
+        fn report_panic(message: &str);
+    }
+
+    #[wasm_bindgen]
     pub struct Export {
         data: HashMap<String, Vec<u8>>,
     }
@@ -47,6 +57,7 @@ mod browser {
     impl Export {
         #[wasm_bindgen(constructor)]
         pub fn new(files: Array) -> Result<Self, JsValue> {
+            std::panic::set_hook(Box::new(|panic| report_panic(&panic.to_string())));
             let case = super::export_case(false);
             let names = [
                 format!("profiles/{}.json", case.film),
@@ -86,6 +97,11 @@ mod browser {
             let input = case::input_image(&case);
             let image = pipeline.process_with_stage_observer(input, &CpuBackend, observe);
             observe("verify_output");
+            if (image.width, image.height) != (case.width, case.height)
+                || image.data.len() != case.width as usize * case.height as usize * 3
+            {
+                return Err("wrong output dimensions".into());
+            }
 
             if let Some(reference) = reference {
                 let reference = refs_file::decode_image(
