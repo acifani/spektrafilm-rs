@@ -165,7 +165,9 @@ fn bayer_demosaic_matches_synthetic_scenes_and_is_repeatable() {
 }
 
 #[test]
-#[ignore = "the current decoder demosaics X-Trans as Bayer"]
+// The current decoder demosaics X-Trans as Bayer. Remove this attribute when
+// the independent scene values match.
+#[should_panic(expected = "X-Trans demosaic exceeds the synthetic error limits")]
 fn x_trans_demosaic_matches_synthetic_scenes() {
     let cfa = CFA::new(X_TRANS);
     let single = pool(1);
@@ -180,6 +182,6 @@ fn x_trans_demosaic_matches_synthetic_scenes() {
         .collect::<Vec<_>>();
     assert!(
         failures.is_empty(),
-        "mean errors by scene and RGB channel: {failures:?}"
+        "X-Trans demosaic exceeds the synthetic error limits: {failures:?}"
     );
 }
