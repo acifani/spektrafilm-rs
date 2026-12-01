@@ -143,6 +143,7 @@ jobs:
       - id: check
         run: |
           git diff --quiet HEAD^1 HEAD -- . ':!docs' ':!*.md' || echo "code=true" >> "$GITHUB_OUTPUT"
+          git diff --quiet HEAD^1 HEAD -- .github/workflows/ci.yml crates/spektrafilm-web/browser-test || echo "measure=true" >> "$GITHUB_OUTPUT"
       - if: steps.check.outputs.code
         uses: actions/cache@v4
         with:
@@ -173,6 +174,16 @@ jobs:
         with:
           name: web-page-screenshots
           path: target/web/screenshots
+          if-no-files-found: ignore
+      - if: steps.check.outputs.measure
+        name: Measure visible previews in Chrome
+        working-directory: crates/spektrafilm-web/browser-test
+        run: npm test -- --measure
+      - if: always() && steps.check.outputs.measure
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-preview-timing
+          path: target/web/screenshots/preview-timing.json
           if-no-files-found: ignore
 
   # Slower checks run after a merge, so they do not hold up pull requests.

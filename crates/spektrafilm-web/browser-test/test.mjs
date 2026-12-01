@@ -1,11 +1,11 @@
-// Tests the built page in headless Chrome on a software WebGPU adapter.
+// Tests the built page on a software WebGPU adapter in a Chromium browser.
 //
 // Build both versions of the page with web.mjs first. Screenshots are saved in
 // target/web/screenshots.
 
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +13,7 @@ import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 
 import { dataFiles, serve, siteDirectory } from "../web.mjs";
+import { measure } from "./measure.mjs";
 
 // The photo colors, and the film colors that the CPU engine makes from them. A
 // test in src/film.rs checks this file.
@@ -43,15 +44,19 @@ const normal = await serve(siteDirectory(false), 0);
 const software = await serve(siteDirectory(true), 0);
 const address = (server, host = "127.0.0.1") => `http://${host}:${server.address().port}`;
 
+const channel = process.env.SPEKTRAFILM_BROWSER ?? "chrome";
+const measuring = process.argv.includes("--measure");
+const probing = process.argv.includes("--probe");
+const hardware = probing || (measuring && process.env.SPEKTRAFILM_HARDWARE === "1");
 const browser = await chromium.launch({
-  channel: "chrome",
-  args: [
+  channel,
+  headless: !hardware || !!process.env.CI,
+  args: hardware ? [] : [
     // Together, these options give Chrome a software WebGPU adapter, and
     // screenshots include what it draws.
     "--enable-unsafe-webgpu",
     "--ignore-gpu-blocklist",
-    "--enable-features=Vulkan",
-    "--use-vulkan=swiftshader",
+    ...(process.platform === "linux" ? ["--enable-features=Vulkan", "--use-vulkan=swiftshader"] : []),
     "--use-angle=swiftshader",
     "--use-webgpu-adapter=swiftshader",
     // Nothing outside this computer can be reached. insecure.test is this
@@ -59,6 +64,7 @@ const browser = await chromium.launch({
     "--host-resolver-rules=MAP insecure.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   ],
 });
+console.log(`${channel} ${browser.version()} on ${process.platform} ${release()} ${process.arch}, ${cpus()[0]?.model}`);
 
 // Record every request in a new browser context, and every error on its page.
 async function openContext(prepare) {
@@ -281,6 +287,33 @@ function watchGpu() {
   };
 }
 
+function probeGpu() {
+  const probe = { webGpu: !!navigator.gpu, adapters: [], shaders: [] };
+  globalThis.gpuProbe = probe;
+  if (!probe.webGpu) return;
+  const requestAdapter = GPU.prototype.requestAdapter;
+  GPU.prototype.requestAdapter = async function (...args) {
+    const adapter = await requestAdapter.apply(this, args);
+    if (adapter) {
+      const { vendor, architecture, description, isFallbackAdapter } = adapter.info;
+      const limits = Object.fromEntries(
+        Object.keys(GPUSupportedLimits.prototype).map((key) => [key, adapter.limits[key]]),
+      );
+      probe.adapters.push({ vendor, architecture, description, isFallbackAdapter, limits });
+    }
+    return adapter;
+  };
+  const createModule = GPUDevice.prototype.createShaderModule;
+  GPUDevice.prototype.createShaderModule = function (descriptor) {
+    const module = createModule.call(this, descriptor);
+    probe.shaders.push(module.getCompilationInfo().then(({ messages }) => ({
+      label: descriptor.label,
+      messages: Array.from(messages, ({ type, message }) => ({ type, message })),
+    }), (error) => ({ label: descriptor.label, error: String(error) })));
+    return module;
+  };
+}
+
 // Wait until the film has loaded or failed, and return what the page says.
 async function filmStatus(page, text) {
   const status = page.locator("#film-status", { hasText: text });
@@ -447,6 +480,38 @@ async function expectKeyboard(origin) {
   await context.close();
 }
 
+// Use the browser's normal WebGPU adapter selection and the production build.
+// The runner may have no hardware adapter. Preserve the editor's exact reason.
+async function probe() {
+  const origin = address(normal);
+  const { context, page, errors } = await openContext(probeGpu);
+  try {
+    await page.goto(origin);
+    await page.waitForFunction(() => {
+      const message = document.querySelector("#message");
+      return message.hidden || !message.textContent.startsWith("Loading the editor");
+    });
+    const alert = page.getByRole("alert");
+    if (await alert.isVisible()) {
+      console.log(await alert.textContent());
+      await screenshot(page, "startup-error");
+      return;
+    }
+    console.log(await filmStatus(page, "Film ready"));
+    await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
+    await expectFilm(page, "film-png", COLORS.png, 0);
+    console.log("Accessibility tree:", await page.locator("body").ariaSnapshot());
+    await expectKeyboard(origin);
+  } finally {
+    const result = await page.evaluate(async () => ({
+      ...globalThis.gpuProbe,
+      shaders: await Promise.all(globalThis.gpuProbe.shaders),
+    }));
+    console.log(JSON.stringify({ ...result, errors }, null, 2));
+    await context.close();
+  }
+}
+
 // Serve a copy of the site after `change` has changed its data directory.
 async function serveChanged(name, change) {
   const site = join(files, name);
@@ -458,7 +523,7 @@ async function serveChanged(name, change) {
 }
 const changedServers = [];
 
-try {
+async function test() {
   console.log(`Chrome ${browser.version()}`);
 
   // Every other check needs a real software adapter, so this one comes first.
@@ -732,6 +797,30 @@ try {
     allowedErrors: [/^Failed to load resource: net::ERR_CONNECTION_FAILED/],
   });
   console.log("All browser tests passed");
+}
+
+try {
+  if (probing) {
+    await probe();
+  } else if (measuring) {
+    await measure({
+      browser,
+      channel,
+      origin: address(hardware ? normal : software),
+      png,
+      printX,
+      printY: PRINT_SLIDER.y,
+      hardware,
+      save: (report) => {
+        report.requestedGpu = hardware ? "hardware" : "software";
+        const json = JSON.stringify(report, null, 2);
+        writeFileSync(join(screenshots, "preview-timing.json"), `${json}\n`);
+        console.log(json);
+      },
+    });
+  } else {
+    await test();
+  }
 } finally {
   await browser.close();
   normal.close();
