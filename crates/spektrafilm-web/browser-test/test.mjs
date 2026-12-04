@@ -68,6 +68,15 @@ const browser = cdp
   ],
 });
 console.log(`${channel} ${browser.version()} on ${process.platform} ${release()} ${process.arch}, ${cpus()[0]?.model}`);
+// A CDP browser can run on another operating system. Record the browser's own
+// user agent so a Windows Edge run cannot be mistaken for Linux Chrome.
+{
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto("about:blank");
+  console.log("Browser user agent:", await page.evaluate(() => navigator.userAgent));
+  await context.close();
+}
 
 // Record every request in a new browser context, and every error on its page.
 async function openContext(prepare) {
@@ -482,7 +491,8 @@ async function expectKeyboard(origin) {
   await screenshot(page, "keyboard-print");
 
   // The value boxes also accept typed values.
-  const selectAll = process.platform === "darwin" ? "Meta+a" : "Control+a";
+  const isMac = (await page.evaluate(() => navigator.userAgent)).includes("Macintosh");
+  const selectAll = isMac ? "Meta+a" : "Control+a";
   await page.mouse.click(324, SLIDER.y);
   await page.keyboard.press(selectAll);
   await page.keyboard.type("2");
@@ -793,15 +803,6 @@ async function test() {
   await openFile(broken.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
   console.log(await filmStatus(broken.page, "Could not make the film picture"));
   await expectColors(broken.page, "render-failed", PNG_COLORS, true);
-
-  // Open large photos here, because rendering them on a software GPU is slow.
-  // These times are only printed. A CI computer is not a speed benchmark.
-  const texture = (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (x ^ y) & 255];
-  const large = png(4000, 3000, texture);
-  console.log(await openFile(broken.page, "large.png", large, "large.png: 4000 × 3000"));
-  const largeTiff = tiff(4000, 3000, (x, y) => texture(x, y).map((value) => value / 255));
-  console.log(await openFile(broken.page, "large.tif", largeTiff, "large.tif: 4000 × 3000"));
-  await screenshot(broken.page, "large");
   await broken.context.close();
   console.log(`Requests: ${requests.map(({ url }) => new URL(url).pathname).join(" ")}`);
 

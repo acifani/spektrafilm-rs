@@ -106,6 +106,23 @@ export async function measure({ browser, channel, origin, png, printX, printY, h
       });
       const alert = page.getByRole("alert");
       if (await alert.isVisible()) throw new Error(await alert.textContent());
+      if (!report.browser.userAgent) {
+        const info = await page.evaluate(async () => {
+          const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+          return {
+            userAgent: navigator.userAgent,
+            adapter: adapter
+              ? {
+                  info: JSON.parse(JSON.stringify(adapter.info ?? {})),
+                  isFallbackAdapter:
+                    adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter ?? null,
+                }
+              : null,
+          };
+        });
+        report.browser.userAgent = info.userAgent;
+        report.browser.adapter = info.adapter;
+      }
       await page.locator("#film-status", { hasText: "Film ready" }).waitFor({ state: "attached" });
       photo.wasmBytesBefore = await page.evaluate(() => globalThis.editorMemoryBytes?.());
       const data = png(width, height, () => [128, 128, 128]);
