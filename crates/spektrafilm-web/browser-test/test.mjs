@@ -45,10 +45,13 @@ const software = await serve(siteDirectory(true), 0);
 const address = (server, host = "127.0.0.1") => `http://${host}:${server.address().port}`;
 
 const channel = process.env.SPEKTRAFILM_BROWSER ?? "chrome";
+const cdp = process.env.SPEKTRAFILM_CDP;
 const measuring = process.argv.includes("--measure");
 const probing = process.argv.includes("--probe");
-const hardware = probing || (measuring && process.env.SPEKTRAFILM_HARDWARE === "1");
-const browser = await chromium.launch({
+const hardware = probing || (measuring && (!!cdp || process.env.SPEKTRAFILM_HARDWARE === "1"));
+const browser = cdp
+  ? await chromium.connectOverCDP(cdp)
+  : await chromium.launch({
   channel,
   headless: !hardware || !!process.env.CI,
   args: hardware ? [] : [
@@ -477,6 +480,22 @@ async function expectKeyboard(origin) {
   const status = await filmStatus(page, /Picture at \+1\.0 EV, print exposure 1\.[1-9]/);
   console.log(`Keyboard: ${status}`);
   await screenshot(page, "keyboard-print");
+
+  // The value boxes also accept typed values.
+  const selectAll = process.platform === "darwin" ? "Meta+a" : "Control+a";
+  await page.mouse.click(324, SLIDER.y);
+  await page.keyboard.press(selectAll);
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  const typedFilm = await filmStatus(page, /Picture at \+2\.0 EV, print exposure 1\.[1-9]/);
+  console.log(`Typed film exposure: ${typedFilm}`);
+  await page.mouse.click(835, SLIDER.y);
+  await page.keyboard.press(selectAll);
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  const typedPrint = await filmStatus(page, /Picture at \+2\.0 EV, print exposure 2\.00/);
+  console.log(`Typed print exposure: ${typedPrint}`);
+  await screenshot(page, "typed-exposure");
   await context.close();
 }
 
@@ -500,7 +519,9 @@ async function probe() {
     console.log(await filmStatus(page, "Film ready"));
     await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
     await expectFilm(page, "film-png", COLORS.png, 0);
-    console.log("Accessibility tree:", await page.locator("body").ariaSnapshot());
+    const accessibility = await page.locator("body").ariaSnapshot();
+    writeFileSync(join(screenshots, "accessibility.txt"), `${accessibility}\n`);
+    console.log("Accessibility tree:", accessibility);
     await expectKeyboard(origin);
   } finally {
     const result = await page.evaluate(async () => ({
@@ -680,6 +701,10 @@ async function test() {
   await expectFilm(page, "film-tiff", COLORS.tiff, 0);
 
   await expectKeyboard(origin);
+
+  const accessibility = await page.locator("body").ariaSnapshot();
+  writeFileSync(join(screenshots, "accessibility.txt"), `${accessibility}\n`);
+  console.log(`Accessibility tree:\n${accessibility}`);
 
   const damaged = pngPhoto.subarray(0, pngPhoto.length / 2);
   console.log(await openFile(page, "damaged.png", damaged, "Could not open damaged.png"));
