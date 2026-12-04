@@ -15,7 +15,7 @@ required-features = ["precision-f64"]
 
 [features]
 browser-export-threads = ["dep:wasm-bindgen-rayon"]
-gpu-tests = ["precision-f64", "spektrafilm-gpu/gpu-tests"]
+gpu-tests = ["precision-f64", "spektrafilm-gpu/wgpu-backend"]
 precision-f64 = [
     "dep:clap",
     "dep:spektrafilm-core",
