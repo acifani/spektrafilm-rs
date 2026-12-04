@@ -55,8 +55,8 @@ With the 0.3.4 data and defaults:
 | 0.3.4, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 5 / 255 | 0.013 / 255 | 98.78 % |
 
 The 0.3.2 comparisons turn off input and output gamut compression, because
-v0.3.2 has no such stage. With the current profile and filter data and gamut
-compression off:
+v0.3.2 has no such stage. With the v0.3.2 profile data, this repository's
+current filter data, and gamut compression off:
 
 | Case | Max diff | Mean diff | Identical channel values |
 |---|---|---|---|
