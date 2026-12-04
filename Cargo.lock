@@ -3907,6 +3907,7 @@ dependencies = [
  "blake3",
  "clap",
  "js-sys",
+ "pollster",
  "rayon",
  "serde",
  "serde_json",
@@ -3916,6 +3917,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-rayon",
  "wasm-bindgen-test",
+ "wgpu",
 ]
 
 [[package]]
