@@ -45,7 +45,7 @@ patches). Settings: auto exposure off; the bare chain has grain, halation, DIR
 couplers, glare and unsharp off. The effects case has halation and DIR couplers
 on.
 
-With the current 0.3.4 data and defaults:
+With the 0.3.4 data and defaults:
 
 | Case | Max diff | Mean diff | Identical channel values |
 |---|---|---|---|
@@ -53,17 +53,24 @@ With the current 0.3.4 data and defaults:
 | 0.3.4, Kodak Portra 400 + Crystal Archive, bare | 1 / 255 | 0.009 / 255 | 99.14 % |
 | 0.3.4, Kodak Gold 200, scan film | 1 / 255 | 0.002 / 255 | 99.79 % |
 | 0.3.4, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 5 / 255 | 0.013 / 255 | 98.78 % |
-| 0.3.2, Kodak Gold 200 + Portra Endura, bare, current data | 20 / 255 | 2.28 / 255 | 7.36 % |
-| 0.3.2, Kodak Portra 400 + Crystal Archive, bare, current data | 34 / 255 | 2.49 / 255 | 17.66 % |
-| 0.3.2, Kodak Gold 200, scan film, current data | 5 / 255 | 0.163 / 255 | 84.88 % |
-| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers, current data | 21 / 255 | 1.84 / 255 | 23.48 % |
 
-The 0.3.2 rows used the v0.3.2 profile JSON files with this repository's LUT and
-filter data. Two changes after that tag explain the gap: the neutral print
-filter data, and the switch from CAT02 to CAT16 chromatic adaptation in
-spectral upsampling.
+The 0.3.2 comparisons turn off input and output gamut compression, because
+v0.3.2 has no such stage. With the current profile and filter data and gamut
+compression off:
 
-With the v0.3.2 profile and filter data and `use_cat16 = false`:
+| Case | Max diff | Mean diff | Identical channel values |
+|---|---|---|---|
+| 0.3.2, Kodak Gold 200 + Portra Endura, bare | 20 / 255 | 2.28 / 255 | 7.36 % |
+| 0.3.2, Kodak Portra 400 + Crystal Archive, bare | 34 / 255 | 2.49 / 255 | 17.66 % |
+| 0.3.2, Kodak Gold 200, scan film | 5 / 255 | 0.163 / 255 | 84.88 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 21 / 255 | 1.84 / 255 | 23.48 % |
+
+Two changes after v0.3.2 explain the remaining gap: the neutral print filter
+data, and the switch from CAT02 to CAT16 chromatic adaptation in spectral
+upsampling.
+
+With the v0.3.2 profile and filter data, gamut compression off, and
+`use_cat16 = false`:
 
 | Case | Max diff | Mean diff | Identical channel values |
 |---|---|---|---|
