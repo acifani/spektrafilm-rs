@@ -1,61 +1,89 @@
 # Python ↔ Rust parity harness
 
-Side-by-side comparison tooling against the Python reference
-implementation in `/Users/sasha/Desktop/spektrafilm`.
+Tools for comparing this Rust port with the original Python `spektrafilm`.
+They are development scripts, not part of the build.
 
-## One-time setup
+## Setup
 
-Python 3.13 + a venv with the spektrafilm reference deps:
+Use Python 3.13 and install the reference package from a checkout:
 
 ```bash
-brew install python@3.13
-/opt/homebrew/bin/python3.13 -m venv /tmp/spektravenv
-/tmp/spektravenv/bin/pip install --upgrade pip setuptools wheel
-/tmp/spektravenv/bin/pip install --prefer-binary numpy scipy colour-science \
-    scikit-image opt-einsum lmfit Pillow numba rawpy PyYAML OpenImageIO \
-    exiv2 pyfftw lensfunpy
-/tmp/spektravenv/bin/pip install --no-deps -e /Users/sasha/Desktop/spektrafilm
+python3.13 -m venv /path/to/venv
+/path/to/venv/bin/pip install -e /path/to/spektrafilm
+```
+
+The current profiles and pipeline follow upstream `main` (version 0.3.4 in
+`pyproject.toml`). To compare with the v0.3.2 tag, check that tag out in a
+separate worktree and put its `src` directory first on `PYTHONPATH`:
+
+```bash
+git -C /path/to/spektrafilm worktree add /path/to/spektrafilm-v032 v0.3.2
+PYTHONPATH=/path/to/spektrafilm-v032/src /path/to/venv/bin/python …
 ```
 
 ## Scripts
 
-- `spektra_compare.py <raw.dng> <out_dir> [film] [paper] [max_dim]`
-  Decodes the RAW via rawpy → linear ACES2065-1, downsamples to
-  `max_dim` (default 1500 px on the long edge) so Python doesn't OOM at
-  full resolution, saves the downsampled image as a linear-float TIFF,
-  and renders it through the Python pipeline. Prints the suggested Rust
-  CLI invocation to render the same TIFF.
+- `spektra_compare.py <raw> <out_dir> [film] [paper] [max_dim]` decodes a RAW
+  file with rawpy to linear ACES2065-1, downsamples it, renders it with the
+  Python pipeline, and prints a suggested Rust command. The TIFF is linear
+  ACES, so add a params file that sets `io.input_color_space` to `ACES2065-1`,
+  and pass the same `--paper`.
+- `py_stages.py` dumps per-stage values for five fixed colors, for bisecting a
+  difference with the Rust stage probe.
+- `py_bisect.py` and `rs_bisect.rs` are one-off diagnostics that read and write
+  `/tmp/cmp`. Change the paths before use.
 
-- `py_stages.py`
-  Per-stage dump for 5 hard-coded test colors. Prints `raw`, `log_raw`,
-  `film dens`, and `final RGB` after running through Python's
-  SimulationPipeline. Pair with the `rs_stages` probe binary (kept in
-  `/tmp/cmp/rs_stages.rs` during the diagnostic session) for a stage-by-
-  stage comparison.
+## Recorded comparison (2026-12-04)
 
-## Current findings (session ending 2026-05-23)
+Computer: Windows 11 PC, WSL2 Debian 13, Intel i5-13600KF, 32 GB, NVIDIA
+RTX 3070.
+Rust: commit 9993d70, `spektrafilm-f64` release build, CPU backend.
+Python: upstream `main` 3bb2c2d (version 0.3.4) and tag `v0.3.2` c4f2d23.
 
-Tested on `IMG_8096.dng` downsampled to 1500 px, kodak_gold_200 +
-fujifilm_crystal_archive_typeii, all effects off, AE off:
+Input: 192x128 synthetic linear ProPhoto RGB TIFF (a gradient with four color
+patches). Settings: auto exposure off; the bare chain has grain, halation, DIR
+couplers, glare and unsharp off. The effects case has halation and DIR couplers
+on.
 
-| Stage                                | Match status                  |
-|--------------------------------------|-------------------------------|
-| `build_rgb_to_adapted_xyz` matrix    | bit-identical to 7 decimals   |
-| Hanatos2025 spectral upsampling       | bit-identical to 6 decimals   |
-| log10 + film density curve interp    | bit-identical                 |
-| Scan-film mode (skip print + scan)   | 1/255 quantization only       |
-| Full chain with printing             | mean 5/255 drift, max 14/255  |
+With the 0.3.4 data and defaults:
 
-**Conclusion:** the drift is entirely in the **print stage** (between
-the film density CMY output and the print density CMY output). The most
-likely culprits are:
+| Case | Max diff | Mean diff | Identical channel values |
+|---|---|---|---|
+| 0.3.4, Kodak Gold 200 + Portra Endura, bare | 1 / 255 | 0.008 / 255 | 99.17 % |
+| 0.3.4, Kodak Portra 400 + Crystal Archive, bare | 1 / 255 | 0.009 / 255 | 99.14 % |
+| 0.3.4, Kodak Gold 200, scan film | 1 / 255 | 0.002 / 255 | 99.79 % |
+| 0.3.4, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 5 / 255 | 0.013 / 255 | 98.78 % |
 
-- `apply_database_neutral_print_filters` neutral filter values
-- `compute_exposure_factor` print exposure normalization
-- The spectral integration through the film dyes + enlarger illuminant
-  + print sensitivities
-- The print density curve interpolation
+The 0.3.2 comparisons turn off input and output gamut compression, because
+v0.3.2 has no such stage. With the v0.3.2 profile data, this repository's
+current filter data, and gamut compression off:
 
-Verified the c/m/y neutral filter values match Python exactly:
-`0.0 / 76.95409743164727 / 82.69937618751322` for kodak_gold_200 +
-fujifilm_crystal_archive_typeii + TH-KG3.
+| Case | Max diff | Mean diff | Identical channel values |
+|---|---|---|---|
+| 0.3.2, Kodak Gold 200 + Portra Endura, bare | 20 / 255 | 2.28 / 255 | 7.36 % |
+| 0.3.2, Kodak Portra 400 + Crystal Archive, bare | 34 / 255 | 2.49 / 255 | 17.66 % |
+| 0.3.2, Kodak Gold 200, scan film | 5 / 255 | 0.163 / 255 | 84.88 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 21 / 255 | 1.84 / 255 | 23.48 % |
+
+Two changes after v0.3.2 explain the remaining gap: the neutral print filter
+data, and the switch from CAT02 to CAT16 chromatic adaptation in spectral
+upsampling.
+
+With the v0.3.2 profile and filter data, gamut compression off, and
+`use_cat16 = false`:
+
+| Case | Max diff | Mean diff | Identical channel values |
+|---|---|---|---|
+| 0.3.2, Kodak Gold 200 + Portra Endura, bare | 1 / 255 | 0.010 / 255 | 99.05 % |
+| 0.3.2, Kodak Portra 400 + Crystal Archive, bare | 1 / 255 | 0.009 / 255 | 99.07 % |
+| 0.3.2, Kodak Gold 200, scan film | 1 / 255 | 0.003 / 255 | 99.75 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 6 / 255 | 0.015 / 255 | 98.61 % |
+
+The bare-chain differences close. The effects row still differs by up to
+6/255, and the 0.3.4 effects row differs by up to 5/255. The cause is not
+isolated, so treat both effect comparisons as open. These comparisons do not
+change the accuracy limit.
+
+Both comparisons start after RAW decoding. They do not test RAW decoding
+quality. Each side starts from the same decoded pixels, so a difference here
+cannot show a decoding error.
