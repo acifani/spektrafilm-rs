@@ -697,10 +697,10 @@ impl App {
     /// using the same params and writes a standard PNG/TIFF/JPEG.
     ///
     /// The f64 CLI is located via, in order: `$SPEKTRAFILM_F64_CLI`,
-    /// then `spektrafilm-f64` on `PATH`, then `target/release/spektrafilm-f64`
-    /// relative to `CARGO_MANIFEST_DIR`. Build it with
-    /// `cargo build --release --features precision-f64 -p spektrafilm-cli`
-    /// and either rename / symlink it to `spektrafilm-f64` or set the env var.
+    /// `spektrafilm-f64` next to the GUI executable, `spektrafilm-f64`
+    /// on `PATH`, then `target/release/spektrafilm-f64` relative to
+    /// `CARGO_MANIFEST_DIR`. Build it with
+    /// `cargo build --release -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64`.
     fn export_dialog(&mut self, ctx: &egui::Context) {
         let Some(input_path) = self.image_path.clone() else {
             self.status = "Load an image before exporting.".into();
@@ -1931,7 +1931,7 @@ fn make_texture(ctx: &egui::Context, preview: PreviewTextureData) -> egui::Textu
     )
 }
 
-/// Locate the f64-built `spektrafilm` CLI binary. Search order:
+/// Locate the f64-built `spektrafilm-f64` CLI binary. Search order:
 ///   1. `$SPEKTRAFILM_F64_CLI` — explicit override, full path.
 ///   2. `spektrafilm-f64` next to the running GUI executable (release
 ///      builds: both binaries live in `target/release/`).
@@ -1980,8 +1980,7 @@ fn locate_f64_cli() -> Result<PathBuf, String> {
         }
     }
     Err("no f64 CLI found. Build it with \
-         `cargo build --release --features precision-f64 -p spektrafilm-cli`, \
-         rename `target/release/spektrafilm` to `spektrafilm-f64`, \
+         `cargo build --release -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64`, \
          and either put it on PATH or set $SPEKTRAFILM_F64_CLI."
         .into())
 }

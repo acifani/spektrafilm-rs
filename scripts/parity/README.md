@@ -45,27 +45,37 @@ patches). Settings: auto exposure off; the bare chain has grain, halation, DIR
 couplers, glare and unsharp off. The effects case has halation and DIR couplers
 on.
 
+With the current 0.3.4 data and defaults:
+
 | Case | Max diff | Mean diff | Identical channel values |
 |---|---|---|---|
 | 0.3.4, Kodak Gold 200 + Portra Endura, bare | 1 / 255 | 0.008 / 255 | 99.17 % |
 | 0.3.4, Kodak Portra 400 + Crystal Archive, bare | 1 / 255 | 0.009 / 255 | 99.14 % |
 | 0.3.4, Kodak Gold 200, scan film | 1 / 255 | 0.002 / 255 | 99.79 % |
 | 0.3.4, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 5 / 255 | 0.013 / 255 | 98.78 % |
-| 0.3.2, Kodak Gold 200 + Portra Endura, bare | 20 / 255 | 2.28 / 255 | 7.36 % |
-| 0.3.2, Kodak Portra 400 + Crystal Archive, bare | 34 / 255 | 2.49 / 255 | 17.66 % |
-| 0.3.2, Kodak Gold 200, scan film | 5 / 255 | 0.163 / 255 | 84.88 % |
-| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 21 / 255 | 1.84 / 255 | 23.48 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, bare, current data | 20 / 255 | 2.28 / 255 | 7.36 % |
+| 0.3.2, Kodak Portra 400 + Crystal Archive, bare, current data | 34 / 255 | 2.49 / 255 | 17.66 % |
+| 0.3.2, Kodak Gold 200, scan film, current data | 5 / 255 | 0.163 / 255 | 84.88 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers, current data | 21 / 255 | 1.84 / 255 | 23.48 % |
 
-The v0.3.2 rows used a data directory with the v0.3.2 profile JSON files and this
-repository's LUT and filter data. Their differences follow upstream changes after
-that tag: refitted profiles, spectral upsampling, gamut compression, print
-curve morphing, and the vlog exposure fix. The scan-film row is closest because
-it skips the print path, which changed most. These comparisons do not change the
-accuracy limit.
+The 0.3.2 rows used the v0.3.2 profile JSON files with this repository's LUT and
+filter data. Two changes after that tag explain the gap: the neutral print
+filter data, and the switch from CAT02 to CAT16 chromatic adaptation in
+spectral upsampling.
 
-The 0.3.4 effects row is not explained yet. 32 of its 73,728 channel values
-differ by more than one step, all by 2 to 5 steps. The bare chain matches within
-one step. Treat the effect comparison as open until the difference is isolated.
+With the v0.3.2 profile and filter data and `use_cat16 = false`:
+
+| Case | Max diff | Mean diff | Identical channel values |
+|---|---|---|---|
+| 0.3.2, Kodak Gold 200 + Portra Endura, bare | 1 / 255 | 0.010 / 255 | 99.05 % |
+| 0.3.2, Kodak Portra 400 + Crystal Archive, bare | 1 / 255 | 0.009 / 255 | 99.07 % |
+| 0.3.2, Kodak Gold 200, scan film | 1 / 255 | 0.003 / 255 | 99.75 % |
+| 0.3.2, Kodak Gold 200 + Portra Endura, halation and DIR couplers | 6 / 255 | 0.015 / 255 | 98.61 % |
+
+The bare-chain differences close. The effects row still differs by up to
+6/255, and the 0.3.4 effects row differs by up to 5/255. The cause is not
+isolated, so treat both effect comparisons as open. These comparisons do not
+change the accuracy limit.
 
 Both comparisons start after RAW decoding. They do not test RAW decoding
 quality. Each side starts from the same decoded pixels, so a difference here

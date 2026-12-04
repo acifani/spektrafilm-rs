@@ -35,11 +35,11 @@ cargo build --release -p spektrafilm-cli --features spektrafilm-gpu/cuda-backend
 # f64 CLI — reference precision (CPU only; WGSL has no f64)
 cargo build --release -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64
 
-# Helper used by the GUI's Export button
+# RAW decode helper for the parity harness (same rawler settings as the GUI)
 cargo build --release -p spektrafilm-cli --bin decode_raw_gui
 ```
 
-The GUI auto-detects the f64 binary via `$SPEKTRAFILM_F64_CLI`, then `spektrafilm-f64` on `PATH`, then next to its own executable, then `target/release/spektrafilm-f64`.
+The GUI auto-detects the f64 binary via `$SPEKTRAFILM_F64_CLI`, then `spektrafilm-f64` next to its own executable, then `spektrafilm-f64` on `PATH`, then `target/release/spektrafilm-f64`.
 
 Windows builds use the WGSL/wgpu backend by default. The CPU fallback path avoids requiring a system OpenBLAS install on Windows, while macOS and Unix-like targets still use native BLAS providers.
 
@@ -119,7 +119,7 @@ On a 192x128 synthetic linear ProPhoto RGB image, with the bare chain (grain, ha
 |---|---|---|---|
 | Current engine vs upstream `main` (0.3.4) | **1 / 255** | 0.008 / 255 | **99.17 %** |
 
-The port began against upstream v0.3.2. Upstream changed its profiles and pipeline after that tag, so the current engine does not reproduce v0.3.2 output. When run with the v0.3.2 profiles, the difference is at most 20/255 (mean 2.28/255, 7.36 % identical). The differences come from upstream changes after v0.3.2: refitted profiles, spectral upsampling, gamut compression, print curve morphing, and the vlog exposure fix. This comparison does not change the accuracy limit. The [parity harness](scripts/parity/README.md) records the versions, settings, and results, including the scan-film and effect cases.
+The port began against upstream v0.3.2. For these cases, two changes after that tag explain why the current defaults do not reproduce v0.3.2 output: the neutral print filter data, and the switch from CAT02 to CAT16 chromatic adaptation in spectral upsampling. With the v0.3.2 profile and filter data and `use_cat16 = false`, the bare-chain cases match within 1/255 again. For Gold 200 + Portra Endura the mean is 0.010/255 and 99.05 % of channel values are identical. With the current data and defaults, the same Gold 200 case differs by up to 20/255, and Portra 400 + Crystal Archive by up to 34/255. This comparison does not change the accuracy limit. The [parity harness](scripts/parity/README.md) records the versions, settings, and results, including the scan-film and effect cases.
 
 These checks start after RAW decoding. Both engines receive the same decoded input, so the checks do not test RAW decoding quality.
 
