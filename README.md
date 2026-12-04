@@ -4,26 +4,26 @@
 
 A Rust port of [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm) — a spectral simulator for analogue colour film and the print-and-scan chain.
 
-The same spectral integration the original Python project does (RGB → film dye density → enlarger illuminant → print paper → scanner RGB), reimplemented in Rust with a GPU preview and a parity-faithful CPU export. The point of the port is **bit-identical output to the Python reference** at f64 precision while running in a fraction of the wall time.
+The same spectral integration the original Python project does (RGB → film dye density → enlarger illuminant → print paper → scanner RGB), reimplemented in Rust with a GPU preview and a parity-faithful CPU export. The port aims to match the Python reference at f64 precision.
 
 ---
 
 ## What it does
 
 - **Spectral pipeline.** Hanatos2025 RGB→raw spectral upsampling, full 81-wavelength film/print/scanner spectral integration, density-curve interpolation, halation, DIR couplers, grain (bit-exact numpy `MT19937` port), glare, output CCTF encoding.
-- **Live interactive preview** on the GPU (wgpu / Metal on macOS) — slider drags update at 60 fps on a 6 MP working image.
-- **Reference-quality export** on the CPU at f64 — verified bit-identical to the Python reference for the bare chain (max diff 1/255 from 8-bit quantisation, mean 0.00004).
+- **Live interactive preview** on the GPU through wgpu.
+- **Reference-quality export** on the CPU at f64. On the bare chain, the 8-bit export stays within 1/255 of the current Python reference (see [Parity](#parity)).
 - **Decoupled preview + export.** GUI uses f32 GPU for iteration, then shells out to the f64 CPU binary for the final write. The export runs in a worker thread with a cancel button and proper child-process lifecycle.
 - **Profiles bundled.** 30+ film and paper profiles in `data/profiles/` — Kodak Gold/Portra/Ektar, Fuji Velvia/Provia, Kodak Endura papers, Fuji Crystal Archive papers.
 
 ## Build
 
-Requires Rust stable (≥ 1.80) and the standard system toolchain.
+Requires Rust stable (≥ 1.85) and the standard system toolchain.
 
 ```bash
 git clone <this-repo> && cd spektrafilm-rs
 
-# GUI (wgpu/Metal preview, eframe)
+# GUI (wgpu preview, eframe)
 cargo build --release -p spektrafilm-gui
 
 # f32 CLI — fast batch processor, defaults to GPU backend
@@ -33,10 +33,9 @@ cargo build --release -p spektrafilm-cli
 cargo build --release -p spektrafilm-cli --features spektrafilm-gpu/cuda-backend
 
 # f64 CLI — reference precision (CPU only; WGSL has no f64)
-cargo build --release --features precision-f64 -p spektrafilm-cli
-cp target/release/spektrafilm target/release/spektrafilm-f64
+cargo build --release -p spektrafilm-cli --bin spektrafilm-f64 --features precision-f64
 
-# Helper used by the GUI's Export button — bit-identical RAW decode
+# Helper used by the GUI's Export button
 cargo build --release -p spektrafilm-cli --bin decode_raw_gui
 ```
 
@@ -112,36 +111,28 @@ SPEKTRAFILM_BACKEND=cpu \
 
 ## Parity
 
-Verified against the upstream Python `spektrafilm` v0.3.2 reference on the bare-chain (no stochastic FX):
+The film and paper profiles shared with the upstream `main` tree (version 0.3.4 in its `pyproject.toml`) are byte-identical to the upstream files. The pipeline includes its colour changes: CAT16 adaptation, input and output gamut compression, and print curve morphing.
 
-| Stage | Max diff | Mean diff | Identical pixels |
+On a 192x128 synthetic linear ProPhoto RGB image, with the bare chain (grain, halation, DIR couplers, glare and unsharp off), the 8-bit sRGB exports differ as follows:
+
+| Comparison | Max diff | Mean diff | Identical channel values |
 |---|---|---|---|
-| `log_raw` (post-Hanatos + log10) | **8.9 × 10⁻¹⁵** (one f64 ULP) | 3.4 × 10⁻¹⁶ | — |
-| Film density CMY | **1.1 × 10⁻¹⁵** | 1.7 × 10⁻¹⁶ | — |
-| Print density CMY | **3.1 × 10⁻¹⁵** | 3.0 × 10⁻¹⁶ | — |
-| Final PNG (8-bit) | **1 / 255** | 0.00004 / 255 | **99.9962 %** |
+| Current engine vs upstream `main` (0.3.4) | **1 / 255** | 0.008 / 255 | **99.17 %** |
 
-With grain on, the binomial sampler's rejection step is sensitive to upstream ULP shifts and the rendered grain texture diverges per pixel — this is by design (matches numpy's behaviour) and produces the same average tone with a different grain pattern.
+The port began against upstream v0.3.2. Upstream changed its profiles and pipeline after that tag, so the current engine does not reproduce v0.3.2 output. When run with the v0.3.2 profiles, the difference is at most 20/255 (mean 2.28/255, 7.36 % identical). The differences come from upstream changes after v0.3.2: refitted profiles, spectral upsampling, gamut compression, print curve morphing, and the vlog exposure fix. This comparison does not change the accuracy limit. The [parity harness](scripts/parity/README.md) records the versions, settings, and results, including the scan-film and effect cases.
 
-The LUT path (`use_enlarger_lut` + `use_scanner_lut`, the typical export config) uses a bit-exact port of Python's PCHIP 3D interpolation (`crates/spektrafilm-math/src/pchip3d.rs` ↔ `spektrafilm/utils/fast_interp_lut.py`). Parity numbers above hold for both the LUT and non-LUT paths.
+These checks start after RAW decoding. Both engines receive the same decoded input, so the checks do not test RAW decoding quality.
 
-## Performance
+With grain on, the binomial sampler's rejection step is sensitive to upstream ULP shifts and the rendered grain texture diverges per pixel. This is by design (it matches numpy's behaviour) and produces the same average tone with a different grain pattern.
 
-f64 CPU export on a 16 MP Olympus ORF (kodak_gold_200 → kodak_portra_endura, full FX):
+The LUT path (`use_enlarger_lut` + `use_scanner_lut`, the typical export config) uses a bit-exact port of Python's PCHIP 3D interpolation (`crates/spektrafilm-math/src/pchip3d.rs` ↔ `spektrafilm/utils/fast_interp_lut.py`).
 
-| | Wall time | Notes |
-|---|---|---|
-| Python reference (numpy + numba) | 22 s | LUT enabled, default config |
-| **spektrafilm-rs (f64 CPU)** | **14 s** | **35 % faster than Python** |
+## Implementation notes
 
-What gets it there:
-
-- **PCHIP LUTs** for the spectral integrations (enlarger + scanner) — same approximation Python uses, same accuracy budget.
-- **`vForce vvpow`** for `10^x` on the spectral chain — Accelerate's SIMD pow, bit-identical to libm `pow(10, x)`.
-- **Accelerate BLAS dgemm** for the spectral reductions — a single `cblas_dgemm` per contraction, parallelised internally by Accelerate. (It is not safe to call concurrently from multiple threads, so the matmul is never split across rayon.)
-- **Parallelised hot per-pixel loops** in the printing and scanning post-stages.
-
-GPU preview path uses wgpu compute shaders (`crates/spektrafilm-shaders/wgsl/`). All shaders are f32 (WGSL has no f64); the GPU path drives the live preview while the export reaches for f64 CPU. End-to-end preview render: ~250 ms at 6 MP, ~700 ms at 16 MP on Apple Silicon.
+- PCHIP LUTs for the enlarger and scanner spectral integrations, as upstream does.
+- On macOS, `vForce vvpow` for `10^x` on the spectral chain, and Accelerate BLAS `cblas_dgemm` for the spectral reductions. The BLAS call is not safe to run concurrently, so the matmul is not split across rayon.
+- Parallel per-pixel loops in the printing and scanning post-stages.
+- The GPU preview uses wgpu compute shaders (`crates/spektrafilm-shaders/wgsl/`). All shaders are f32 because WGSL has no f64. Export runs on the CPU at f64.
 
 ## Layout
 
@@ -152,16 +143,19 @@ crates/
   spektrafilm-core/    pipeline orchestration, profiles, stage definitions
   spektrafilm-gpu/     ComputeBackend trait + CPU (rayon + BLAS) and wgpu backends
   spektrafilm-shaders/ WGSL / Metal / CUDA compute shaders
-  spektrafilm-cli/     `spektrafilm` (process, list-profiles, gen-lut) + `decode_raw_gui`
-  spektrafilm-gui/     egui/eframe preview (wgpu renderer, Metal-backed on macOS)
+  spektrafilm-photo/   shared photo loading and RAW decoding
+  spektrafilm-cli/     `spektrafilm` (process, list-profiles, export-lut), `spektrafilm-f64`, `decode_raw_gui`
+  spektrafilm-gui/     egui/eframe desktop preview
+  spektrafilm-refs/    approved reference checks
   spektrafilm-web/     browser editor (egui/eframe on WebGPU)
 data/
   profiles/            film + paper JSON profiles (spectral sensitivities, density curves, etc.)
   luts/                Hanatos2025 spectral basis + standard observer CMFs (.npy)
   filters/             neutral-print enlarger filter database
-scripts/parity/        Python ↔ Rust comparison harness (spektra_compare.py, etc.)
-tests/                 reference outputs + integration test fixtures
-docs/upstream-sync.md  porting status of upstream 0.3.4 colour features + backlog
+references/            approved f64 reference outputs
+scripts/parity/        Python ↔ Rust comparison harness
+scripts/               desktop packaging scripts
+docs/adr/              architecture decision records
 ```
 
 ## Credits
