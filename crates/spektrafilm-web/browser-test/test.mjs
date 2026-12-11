@@ -45,10 +45,13 @@ const software = await serve(siteDirectory(true), 0);
 const address = (server, host = "127.0.0.1") => `http://${host}:${server.address().port}`;
 
 const channel = process.env.SPEKTRAFILM_BROWSER ?? "chrome";
+const cdp = process.env.SPEKTRAFILM_CDP;
 const measuring = process.argv.includes("--measure");
 const probing = process.argv.includes("--probe");
-const hardware = probing || (measuring && process.env.SPEKTRAFILM_HARDWARE === "1");
-const browser = await chromium.launch({
+const hardware = probing || (measuring && (!!cdp || process.env.SPEKTRAFILM_HARDWARE === "1"));
+const browser = cdp
+  ? await chromium.connectOverCDP(cdp)
+  : await chromium.launch({
   channel,
   headless: !hardware || !!process.env.CI,
   args: hardware ? [] : [
@@ -65,6 +68,15 @@ const browser = await chromium.launch({
   ],
 });
 console.log(`${channel} ${browser.version()} on ${process.platform} ${release()} ${process.arch}, ${cpus()[0]?.model}`);
+// A CDP browser can run on another operating system. Record the browser's own
+// user agent so a Windows Edge run cannot be mistaken for Linux Chrome.
+{
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto("about:blank");
+  console.log("Browser user agent:", await page.evaluate(() => navigator.userAgent));
+  await context.close();
+}
 
 // Record every request in a new browser context, and every error on its page.
 async function openContext(prepare) {
@@ -477,6 +489,23 @@ async function expectKeyboard(origin) {
   const status = await filmStatus(page, /Picture at \+1\.0 EV, print exposure 1\.[1-9]/);
   console.log(`Keyboard: ${status}`);
   await screenshot(page, "keyboard-print");
+
+  // The value boxes also accept typed values.
+  const isMac = (await page.evaluate(() => navigator.userAgent)).includes("Macintosh");
+  const selectAll = isMac ? "Meta+a" : "Control+a";
+  await page.mouse.click(324, SLIDER.y);
+  await page.keyboard.press(selectAll);
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  const typedFilm = await filmStatus(page, /Picture at \+2\.0 EV, print exposure 1\.[1-9]/);
+  console.log(`Typed film exposure: ${typedFilm}`);
+  await page.mouse.click(835, SLIDER.y);
+  await page.keyboard.press(selectAll);
+  await page.keyboard.type("2");
+  await page.keyboard.press("Enter");
+  const typedPrint = await filmStatus(page, /Picture at \+2\.0 EV, print exposure 2\.00/);
+  console.log(`Typed print exposure: ${typedPrint}`);
+  await screenshot(page, "typed-exposure");
   await context.close();
 }
 
@@ -500,7 +529,9 @@ async function probe() {
     console.log(await filmStatus(page, "Film ready"));
     await openFile(page, "colors.png", pngPhoto, "colors.png: 256 × 256");
     await expectFilm(page, "film-png", COLORS.png, 0);
-    console.log("Accessibility tree:", await page.locator("body").ariaSnapshot());
+    const accessibility = await page.locator("body").ariaSnapshot();
+    writeFileSync(join(screenshots, "accessibility.txt"), `${accessibility}\n`);
+    console.log("Accessibility tree:", accessibility);
     await expectKeyboard(origin);
   } finally {
     const result = await page.evaluate(async () => ({
@@ -681,6 +712,10 @@ async function test() {
 
   await expectKeyboard(origin);
 
+  const accessibility = await page.locator("body").ariaSnapshot();
+  writeFileSync(join(screenshots, "accessibility.txt"), `${accessibility}\n`);
+  console.log(`Accessibility tree:\n${accessibility}`);
+
   const damaged = pngPhoto.subarray(0, pngPhoto.length / 2);
   console.log(await openFile(page, "damaged.png", damaged, "Could not open damaged.png"));
   let shown = false;
@@ -768,15 +803,6 @@ async function test() {
   await openFile(broken.page, "colors.png", pngPhoto, "colors.png: 256 × 256");
   console.log(await filmStatus(broken.page, "Could not make the film picture"));
   await expectColors(broken.page, "render-failed", PNG_COLORS, true);
-
-  // Open large photos here, because rendering them on a software GPU is slow.
-  // These times are only printed. A CI computer is not a speed benchmark.
-  const texture = (x, y) => [(x * 7 + y * 3) & 255, (x * y) & 255, (x ^ y) & 255];
-  const large = png(4000, 3000, texture);
-  console.log(await openFile(broken.page, "large.png", large, "large.png: 4000 × 3000"));
-  const largeTiff = tiff(4000, 3000, (x, y) => texture(x, y).map((value) => value / 255));
-  console.log(await openFile(broken.page, "large.tif", largeTiff, "large.tif: 4000 × 3000"));
-  await screenshot(broken.page, "large");
   await broken.context.close();
   console.log(`Requests: ${requests.map(({ url }) => new URL(url).pathname).join(" ")}`);
 

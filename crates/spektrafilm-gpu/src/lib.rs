@@ -5,6 +5,8 @@ pub mod cuda_backend;
 mod gpu_device;
 #[cfg(feature = "wgpu-backend")]
 mod gpu_limits;
+#[cfg(all(feature = "wgpu-backend", not(target_family = "wasm")))]
+pub mod test_support;
 #[cfg(feature = "wgpu-backend")]
 pub mod wgpu_backend;
 
